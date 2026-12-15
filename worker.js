@@ -6,24 +6,55 @@ const PREFIX_ALLOWLIST = [
   { prefix: "/api/lyrics/spicy/", upstream: "https://api.spicylyrics.org/" },
 ];
 
-const PIPED_INSTANCES = [
-  "https://pipedapi.kavin.rocks",
-  "https://pipedapi.adminforge.de",
-  "https://api.piped.yt",
-];
-
 const ALLOWED_MEDIA_HOST_SUFFIXES = [
   "mzstatic.com",
   "apple.com",
   "dzcdn.net",
   "scdn.co",
+  "sndcdn.com",
   "ytimg.com",
   "googlevideo.com",
-  "kavin.rocks",
-  "adminforge.de",
-  "piped.yt",
   "audius.co",
 ];
+
+let cachedScClientId = "";
+let cachedScAt = 0;
+
+async function getSoundCloudClientId() {
+  if (cachedScClientId && Date.now() - cachedScAt < 3600_000) {
+    return cachedScClientId;
+  }
+  try {
+    const htmlRes = await fetch("https://soundcloud.com", {
+      headers: { "User-Agent": USER_AGENT },
+      signal: AbortSignal.timeout(3000),
+      cf: { cacheTtl: 3600, cacheEverything: true },
+    });
+    if (!htmlRes.ok) return "";
+    const html = await htmlRes.text();
+    const jsMatches = [...html.matchAll(/https:\/\/a-v2\.sndcdn\.com\/assets\/[^"']+\.js/g)].map(
+      (m) => m[0]
+    );
+    for (const jsUrl of jsMatches.slice(-4)) {
+      const jsRes = await fetch(jsUrl, {
+        headers: { "User-Agent": USER_AGENT },
+        signal: AbortSignal.timeout(3000),
+        cf: { cacheTtl: 3600, cacheEverything: true },
+      });
+      if (!jsRes.ok) continue;
+      const js = await jsRes.text();
+      const cidMatch = /client_id:"([A-Za-z0-9]{20,40})"/.exec(js);
+      if (cidMatch && cidMatch[1]) {
+        cachedScClientId = cidMatch[1];
+        cachedScAt = Date.now();
+        return cachedScClientId;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return "";
+}
 
 function isAllowedMediaHost(hostname) {
   const host = String(hostname || "").toLowerCase();
@@ -85,32 +116,70 @@ async function handleMediaProxy(request, url) {
 
 async function handleItunesSearch(url) {
   const tail = url.pathname.slice("/api/search/".length);
+  const term = (url.searchParams.get("term") || "").trim();
+  const limit = url.searchParams.get("limit") || "12";
   const upstreamUrl = `https://itunes.apple.com/${tail}${url.search}`;
+
   try {
     const res = await fetch(upstreamUrl, {
       headers: { "User-Agent": API_USER_AGENT, Accept: "application/json" },
+      signal: AbortSignal.timeout(3000),
       cf: { cacheTtl: 86400, cacheEverything: true },
     });
-    if (!res.ok) return jsonResponse({ results: [] }, res.status, 300);
-    const data = await res.json();
-    // Rewrite every external artworkUrl & previewUrl to same-origin /api/media so browser NEVER sees external URLs
-    if (data && Array.isArray(data.results)) {
-      data.results = data.results.map((item) => {
-        const copy = { ...item };
-        if (typeof copy.artworkUrl100 === "string" && copy.artworkUrl100) {
-          const hiRes = copy.artworkUrl100.replace("100x100bb", "600x600bb");
-          copy.artworkUrl100 = `/api/media?u=${encodeURIComponent(hiRes)}`;
-        }
-        if (typeof copy.previewUrl === "string" && copy.previewUrl) {
-          copy.previewUrl = `/api/media?u=${encodeURIComponent(copy.previewUrl)}`;
-        }
-        return copy;
-      });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && Array.isArray(data.results) && data.results.length > 0) {
+        data.results = data.results.map((item) => {
+          const copy = { ...item };
+          if (typeof copy.artworkUrl100 === "string" && copy.artworkUrl100) {
+            const hiRes = copy.artworkUrl100.replace("100x100bb", "600x600bb");
+            copy.artworkUrl100 = `/api/media?u=${encodeURIComponent(hiRes)}`;
+          }
+          if (typeof copy.previewUrl === "string" && copy.previewUrl) {
+            copy.previewUrl = `/api/media?u=${encodeURIComponent(copy.previewUrl)}`;
+          }
+          return copy;
+        });
+        return jsonResponse(data, 200, 86400);
+      }
     }
-    return jsonResponse(data, 200, 86400);
   } catch {
-    return jsonResponse({ results: [] }, 502, 60);
+    // Fallback to Deezer
   }
+
+  if (term) {
+    try {
+      const dzRes = await fetch(
+        `https://api.deezer.com/search?q=${encodeURIComponent(term)}&limit=${encodeURIComponent(limit)}`,
+        {
+          headers: { "User-Agent": API_USER_AGENT, Accept: "application/json" },
+          signal: AbortSignal.timeout(3500),
+          cf: { cacheTtl: 86400, cacheEverything: true },
+        }
+      );
+      if (dzRes.ok) {
+        const dzData = await dzRes.json();
+        const items = Array.isArray(dzData?.data) ? dzData.data : [];
+        const results = items.map((t) => {
+          const art = t?.album?.cover_xl || t?.album?.cover_big || t?.album?.cover_medium || "";
+          const prev = typeof t?.preview === "string" ? t.preview : "";
+          return {
+            trackName: String(t?.title || ""),
+            artistName: String(t?.artist?.name || ""),
+            collectionName: String(t?.album?.title || ""),
+            trackTimeMillis: typeof t?.duration === "number" ? t.duration * 1000 : 0,
+            artworkUrl100: art ? `/api/media?u=${encodeURIComponent(art)}` : "",
+            previewUrl: prev ? `/api/media?u=${encodeURIComponent(prev)}` : "",
+          };
+        });
+        return jsonResponse({ results }, 200, 86400);
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  return jsonResponse({ results: [] }, 200, 60);
 }
 
 async function handleCoverLookup(url) {
@@ -183,61 +252,98 @@ async function handleStreamResolve(url) {
   if (!title) return jsonResponse({ ok: false, error: "Missing title" }, 400, 60);
 
   const mainArtist = (artist.split(",")[0] || "").trim();
-  const q = mainArtist ? `${mainArtist} - ${title} audio` : `${title} audio`;
+  const q = mainArtist ? `${mainArtist} ${title}` : title;
   const coverUrl = `/api/cover?artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}`;
 
-  // 1. Try public Piped API instances for full audio stream (proxied through /api/media)
-  for (const base of PIPED_INSTANCES) {
-    try {
-      const searchRes = await fetch(
-        `${base}/search?q=${encodeURIComponent(q)}&filter=music_songs`,
+  // 1. Try SoundCloud progressive full-track MP3 stream (proxied through /api/media)
+  try {
+    const cid = await getSoundCloudClientId();
+    if (cid) {
+      const scRes = await fetch(
+        `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(q)}&client_id=${encodeURIComponent(cid)}&limit=5`,
         {
-          headers: { "User-Agent": API_USER_AGENT, Accept: "application/json" },
+          headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+          signal: AbortSignal.timeout(3000),
           cf: { cacheTtl: 3600, cacheEverything: true },
         }
       );
-      if (!searchRes.ok) continue;
-      const searchData = await searchRes.json();
-      const first = Array.isArray(searchData?.items) ? searchData.items[0] : null;
-      const vidUrl = typeof first?.url === "string" ? first.url : "";
-      const idMatch = /[?&]v=([A-Za-z0-9_-]{11})/.exec(vidUrl);
-      const vidId = idMatch ? idMatch[1] : "";
-      if (!vidId) continue;
+      if (scRes.ok) {
+        const scData = await scRes.json();
+        const items = Array.isArray(scData?.collection) ? scData.collection : [];
+        for (const item of items) {
+          const durSec = Math.round((Number(item?.duration) || 0) / 1000);
+          if (durSec < 45) continue;
+          const transcodings = Array.isArray(item?.media?.transcodings) ? item.media.transcodings : [];
+          const prog = transcodings.find(
+            (t) => t?.format?.protocol === "progressive" && typeof t?.url === "string"
+          );
+          if (!prog) continue;
+          const trRes = await fetch(`${prog.url}?client_id=${encodeURIComponent(cid)}`, {
+            headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+            signal: AbortSignal.timeout(3000),
+          });
+          if (!trRes.ok) continue;
+          const trData = await trRes.json();
+          if (typeof trData?.url === "string" && trData.url) {
+            return jsonResponse(
+              {
+                ok: true,
+                streamUrl: `/api/media?u=${encodeURIComponent(trData.url)}`,
+                coverUrl,
+                duration: durSec,
+                source: "soundcloud",
+              },
+              200,
+              1800
+            );
+          }
+        }
+      }
+    }
+  } catch {
+    // Fallback to Deezer
+  }
 
-      const streamRes = await fetch(`${base}/streams/${vidId}`, {
+  // 2. Reliable Cloudflare-friendly fallback: Deezer audio stream proxied through /api/media
+  try {
+    const dzRes = await fetch(
+      `https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=3`,
+      {
         headers: { "User-Agent": API_USER_AGENT, Accept: "application/json" },
-        cf: { cacheTtl: 1800, cacheEverything: true },
-      });
-      if (!streamRes.ok) continue;
-      const streamData = await streamRes.json();
-      const audioStreams = Array.isArray(streamData?.audioStreams) ? streamData.audioStreams : [];
-      const best =
-        audioStreams.find((s) => typeof s?.mimeType === "string" && s.mimeType.includes("mp4")) ||
-        audioStreams[0];
-      if (best && typeof best.url === "string" && best.url) {
+        signal: AbortSignal.timeout(3500),
+        cf: { cacheTtl: 86400, cacheEverything: true },
+      }
+    );
+    if (dzRes.ok) {
+      const dzData = await dzRes.json();
+      const hit = Array.isArray(dzData?.data)
+        ? dzData.data.find((r) => typeof r?.preview === "string" && r.preview)
+        : null;
+      if (hit) {
         return jsonResponse(
           {
             ok: true,
-            streamUrl: `/api/media?u=${encodeURIComponent(best.url)}`,
+            streamUrl: `/api/media?u=${encodeURIComponent(hit.preview)}`,
             coverUrl,
-            duration: typeof streamData?.duration === "number" ? streamData.duration : 0,
-            source: "piped",
+            duration: 30,
+            source: "deezer",
           },
           200,
-          1800
+          86400
         );
       }
-    } catch {
-      // Try next instance
     }
+  } catch {
+    // Fallback to iTunes
   }
 
-  // 2. Fallback: iTunes 30-second preview proxied through /api/media
+  // 3. Secondary fallback: iTunes preview proxied through /api/media
   try {
     const itRes = await fetch(
       `https://itunes.apple.com/search?term=${encodeURIComponent(`${title} ${mainArtist}`.trim())}&entity=song&limit=3`,
       {
         headers: { "User-Agent": API_USER_AGENT, Accept: "application/json" },
+        signal: AbortSignal.timeout(3000),
         cf: { cacheTtl: 86400, cacheEverything: true },
       }
     );
