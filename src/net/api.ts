@@ -161,6 +161,7 @@ export async function fetchWorkerStream(
   let workerPayload: WorkerStreamResponse | null = null;
   try {
     const params = new URLSearchParams({ artist, title });
+    if (allowDirectFallback) params.set("prefer", "direct");
     const res = await fetch(`/api/stream?${params.toString()}`);
     if (res.ok) {
       workerPayload = (await res.json()) as WorkerStreamResponse;

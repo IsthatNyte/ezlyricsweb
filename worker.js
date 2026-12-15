@@ -431,53 +431,56 @@ async function handleStreamResolve(url, env) {
     // Fall through to external stream resolution
   }
 
-  // 1. Try SoundCloud progressive full-track MP3 stream (proxied through /api/media)
-  try {
-    const cid = await getSoundCloudClientId();
-    if (cid) {
-      const scRes = await fetch(
-        `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(q)}&client_id=${encodeURIComponent(cid)}&limit=5`,
-        {
-          headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
-          signal: AbortSignal.timeout(3000),
-          cf: { cacheTtl: 3600, cacheEverything: true },
-        }
-      );
-      if (scRes.ok) {
-        const scData = await scRes.json();
-        const items = Array.isArray(scData?.collection) ? scData.collection : [];
-        for (const item of items) {
-          const durSec = Math.round((Number(item?.duration) || 0) / 1000);
-          if (durSec < 45) continue;
-          const transcodings = Array.isArray(item?.media?.transcodings) ? item.media.transcodings : [];
-          const prog = transcodings.find(
-            (t) => t?.format?.protocol === "progressive" && typeof t?.url === "string"
-          );
-          if (!prog) continue;
-          const trRes = await fetch(`${prog.url}?client_id=${encodeURIComponent(cid)}`, {
+  // 1. Try SoundCloud progressive full-track MP3 stream (skipped when client prefers direct full-track YouTube)
+  const preferDirect = url.searchParams.get("prefer") === "direct";
+  if (!preferDirect) {
+    try {
+      const cid = await getSoundCloudClientId();
+      if (cid) {
+        const scRes = await fetch(
+          `https://api-v2.soundcloud.com/search/tracks?q=${encodeURIComponent(q)}&client_id=${encodeURIComponent(cid)}&limit=5`,
+          {
             headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
             signal: AbortSignal.timeout(3000),
-          });
-          if (!trRes.ok) continue;
-          const trData = await trRes.json();
-          if (typeof trData?.url === "string" && trData.url) {
-            return jsonResponse(
-              {
-                ok: true,
-                streamUrl: `/api/media?u=${encodeURIComponent(trData.url)}`,
-                coverUrl,
-                duration: durSec,
-                source: "soundcloud",
-              },
-              200,
-              1800
+            cf: { cacheTtl: 3600, cacheEverything: true },
+          }
+        );
+        if (scRes.ok) {
+          const scData = await scRes.json();
+          const items = Array.isArray(scData?.collection) ? scData.collection : [];
+          for (const item of items) {
+            const durSec = Math.round((Number(item?.duration) || 0) / 1000);
+            if (durSec < 45) continue;
+            const transcodings = Array.isArray(item?.media?.transcodings) ? item.media.transcodings : [];
+            const prog = transcodings.find(
+              (t) => t?.format?.protocol === "progressive" && typeof t?.url === "string"
             );
+            if (!prog) continue;
+            const trRes = await fetch(`${prog.url}?client_id=${encodeURIComponent(cid)}`, {
+              headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+              signal: AbortSignal.timeout(3000),
+            });
+            if (!trRes.ok) continue;
+            const trData = await trRes.json();
+            if (typeof trData?.url === "string" && trData.url) {
+              return jsonResponse(
+                {
+                  ok: true,
+                  streamUrl: `/api/media?u=${encodeURIComponent(trData.url)}`,
+                  coverUrl,
+                  duration: durSec,
+                  source: "soundcloud",
+                },
+                200,
+                1800
+              );
+            }
           }
         }
       }
+    } catch {
+      // Fall through to YouTube ID resolution
     }
-  } catch {
-    // Fallback to Deezer
   }
 
   // 2. Resolve top 5 full-length YouTube videoIds for opt-in Worker Bypass (no 30s Deezer/iTunes previews)

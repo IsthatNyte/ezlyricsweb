@@ -19,7 +19,7 @@ const DEFAULTS: AppSettings = {
   loop: false,
   shuffle: false,
   volume: 1,
-  directFallback: false,
+  directFallback: true,
 };
 
 function readStr(key: string): string | null {
@@ -49,7 +49,8 @@ export function loadSettings(): AppSettings {
   const shuffle = readStr("shuffle") === "1";
   const volRaw = Number(readStr("volume"));
   const volume = Number.isFinite(volRaw) && volRaw >= 0 && volRaw <= 1 ? volRaw : DEFAULTS.volume;
-  const directFallback = readStr("directFallback") === "1";
+  const directRaw = readStr("directFallback");
+  const directFallback = directRaw === null ? DEFAULTS.directFallback : directRaw === "1";
 
   return { fontFamily, fontSizePx, blurFocus, accentColor, loop, shuffle, volume, directFallback };
 }
