@@ -43,6 +43,20 @@ export interface WorkerStreamResponse {
   readonly error?: string;
 }
 
+export interface R2TrackItem {
+  readonly key: string;
+  readonly title: string;
+  readonly artist: string;
+  readonly size: number;
+  readonly contentType: string;
+  readonly streamUrl: string;
+}
+
+export interface R2LibraryResponse {
+  readonly configured: boolean;
+  readonly tracks: readonly R2TrackItem[];
+}
+
 export interface WorkerPlaylistImportResponse {
   readonly ok: boolean;
   readonly id?: string;
@@ -59,6 +73,24 @@ export interface WorkerPlaylistImportResponse {
 export function buildWorkerCoverUrl(artist: string, title: string): string {
   const params = new URLSearchParams({ artist, title });
   return `/api/cover?${params.toString()}`;
+}
+
+export async function fetchR2Library(): Promise<R2LibraryResponse> {
+  try {
+    const res = await fetch("/api/r2/list");
+    if (!res.ok) return { configured: false, tracks: [] };
+    const data: unknown = await res.json();
+    if (typeof data === "object" && data !== null && "tracks" in data) {
+      const obj = data as { configured?: unknown; tracks?: unknown };
+      return {
+        configured: Boolean(obj.configured),
+        tracks: Array.isArray(obj.tracks) ? (obj.tracks as R2TrackItem[]) : [],
+      };
+    }
+    return { configured: false, tracks: [] };
+  } catch {
+    return { configured: false, tracks: [] };
+  }
 }
 
 export async function fetchWorkerStream(

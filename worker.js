@@ -246,7 +246,151 @@ async function handleCoverLookup(url) {
   }
 }
 
-async function handleStreamResolve(url) {
+const AUDIO_EXT_MIME = {
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".opus": "audio/ogg",
+  ".ogg": "audio/ogg",
+  ".flac": "audio/flac",
+  ".wav": "audio/wav",
+  ".webm": "audio/webm",
+};
+
+function guessAudioMime(key) {
+  const lower = String(key || "").toLowerCase();
+  for (const [ext, mime] of Object.entries(AUDIO_EXT_MIME)) {
+    if (lower.endsWith(ext)) return mime;
+  }
+  return "";
+}
+
+function parseTrackFromKey(key) {
+  const base = String(key || "").split("/").pop() || String(key || "");
+  const noExt = base.replace(/\.[^.]+$/, "").trim();
+  const dashIdx = noExt.indexOf(" - ");
+  if (dashIdx > 0) {
+    return {
+      artist: noExt.slice(0, dashIdx).trim(),
+      title: noExt.slice(dashIdx + 3).trim(),
+    };
+  }
+  return { artist: "", title: noExt };
+}
+
+let cachedR2Tracks = [];
+let cachedR2At = 0;
+
+async function listR2Tracks(env) {
+  if (!env || !env.MUSIC_BUCKET) return null;
+  if (cachedR2Tracks.length > 0 && Date.now() - cachedR2At < 300_000) {
+    return cachedR2Tracks;
+  }
+  const tracks = [];
+  let cursor = undefined;
+  for (let page = 0; page < 5; page++) {
+    const listed = await env.MUSIC_BUCKET.list({ cursor, limit: 250 });
+    const objs = Array.isArray(listed?.objects) ? listed.objects : [];
+    for (const obj of objs) {
+      const mime = guessAudioMime(obj.key);
+      if (!mime) continue;
+      const meta = parseTrackFromKey(obj.key);
+      tracks.push({
+        key: obj.key,
+        title: meta.title,
+        artist: meta.artist,
+        size: Number(obj.size) || 0,
+        contentType: mime,
+        streamUrl: `/api/r2/track/${encodeURIComponent(obj.key)}`,
+      });
+    }
+    if (!listed?.truncated || !listed?.cursor) break;
+    cursor = listed.cursor;
+  }
+  cachedR2Tracks = tracks;
+  cachedR2At = Date.now();
+  return tracks;
+}
+
+async function handleR2List(env) {
+  try {
+    const tracks = await listR2Tracks(env);
+    if (tracks === null) {
+      return jsonResponse({ configured: false, tracks: [] }, 200, 60);
+    }
+    return jsonResponse({ configured: true, tracks }, 200, 120);
+  } catch {
+    return jsonResponse({ configured: false, tracks: [] }, 200, 30);
+  }
+}
+
+async function handleR2Track(request, env, rawKey) {
+  if (!env || !env.MUSIC_BUCKET) {
+    return new Response("R2 not configured", { status: 404 });
+  }
+  let key = "";
+  try {
+    key = decodeURIComponent(rawKey);
+  } catch {
+    return new Response("Bad Request", { status: 400 });
+  }
+  if (!key) return new Response("Not Found", { status: 404 });
+
+  const mime = guessAudioMime(key) || "audio/mpeg";
+  const rangeHeader = request.headers.get("Range");
+
+  try {
+    if (rangeHeader) {
+      const head = await env.MUSIC_BUCKET.head(key);
+      if (!head) return new Response("Not Found", { status: 404 });
+      const total = Number(head.size) || 0;
+      const match = /bytes=(\d+)-(\d*)/.exec(rangeHeader);
+      if (!match || total <= 0) {
+        return new Response("Range Not Satisfiable", { status: 416 });
+      }
+      const start = Number(match[1]);
+      const end = match[2] ? Math.min(total - 1, Number(match[2])) : total - 1;
+      if (start >= total || start > end) {
+        return new Response(null, {
+          status: 416,
+          headers: { "Content-Range": `bytes */${total}` },
+        });
+      }
+      const length = end - start + 1;
+      const obj = await env.MUSIC_BUCKET.get(key, { range: { offset: start, length } });
+      if (!obj || !obj.body) return new Response("Not Found", { status: 404 });
+      return new Response(obj.body, {
+        status: 206,
+        statusText: "Partial Content",
+        headers: {
+          "Content-Type": obj.httpMetadata?.contentType || mime,
+          "Content-Range": `bytes ${start}-${end}/${total}`,
+          "Content-Length": String(length),
+          "Accept-Ranges": "bytes",
+          "Cache-Control": "public, max-age=86400",
+          "access-control-allow-origin": "*",
+        },
+      });
+    }
+
+    const obj = await env.MUSIC_BUCKET.get(key);
+    if (!obj || !obj.body) return new Response("Not Found", { status: 404 });
+    return new Response(obj.body, {
+      status: 200,
+      headers: {
+        "Content-Type": obj.httpMetadata?.contentType || mime,
+        "Content-Length": String(obj.size),
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "public, max-age=86400",
+        "access-control-allow-origin": "*",
+      },
+    });
+  } catch {
+    return new Response("R2 read failed", { status: 502 });
+  }
+}
+
+async function handleStreamResolve(url, env) {
   const artist = (url.searchParams.get("artist") || "").trim();
   const title = (url.searchParams.get("title") || "").trim();
   if (!title) return jsonResponse({ ok: false, error: "Missing title" }, 400, 60);
@@ -254,6 +398,38 @@ async function handleStreamResolve(url) {
   const mainArtist = (artist.split(",")[0] || "").trim();
   const q = mainArtist ? `${mainArtist} ${title}` : title;
   const coverUrl = `/api/cover?artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}`;
+
+  // 0. Check Cloudflare R2 bucket first for instant full-length track
+  try {
+    const r2Tracks = await listR2Tracks(env);
+    if (r2Tracks && r2Tracks.length > 0) {
+      const wantTitle = title.toLowerCase();
+      const wantArtist = mainArtist.toLowerCase();
+      const hit = r2Tracks.find((t) => {
+        const tTitle = t.title.toLowerCase();
+        const tArtist = t.artist.toLowerCase();
+        const titleMatch = tTitle === wantTitle || tTitle.includes(wantTitle) || wantTitle.includes(tTitle);
+        if (!titleMatch) return false;
+        if (!wantArtist || !tArtist) return true;
+        return tArtist.includes(wantArtist) || wantArtist.includes(tArtist);
+      });
+      if (hit) {
+        return jsonResponse(
+          {
+            ok: true,
+            streamUrl: hit.streamUrl,
+            coverUrl,
+            duration: 0,
+            source: "r2",
+          },
+          200,
+          300
+        );
+      }
+    }
+  } catch {
+    // Fall through to external stream resolution
+  }
 
   // 1. Try SoundCloud progressive full-track MP3 stream (proxied through /api/media)
   try {
@@ -486,9 +662,13 @@ export default {
       return new Response("Method Not Allowed", { status: 405 });
     }
 
+    if (url.pathname === "/api/r2/list") return handleR2List(env);
+    if (url.pathname.startsWith("/api/r2/track/")) {
+      return handleR2Track(request, env, url.pathname.slice("/api/r2/track/".length));
+    }
     if (url.pathname === "/api/media") return handleMediaProxy(request, url);
     if (url.pathname === "/api/cover") return handleCoverLookup(url);
-    if (url.pathname === "/api/stream") return handleStreamResolve(url);
+    if (url.pathname === "/api/stream") return handleStreamResolve(url, env);
     if (url.pathname === "/api/import/spotify") return handleSpotifyImport(url);
     if (url.pathname === "/api/import/youtube") return handleYoutubeImport(url);
     if (url.pathname.startsWith("/api/search/")) return handleItunesSearch(url);

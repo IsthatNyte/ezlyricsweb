@@ -1,10 +1,11 @@
-import type { ItunesSearchResult, SnapshotManifestEntry } from "../net/api";
+import type { ItunesSearchResult, R2TrackItem, SnapshotManifestEntry } from "../net/api";
 import type { LocalTrack } from "../store/library";
 import type { PlaylistTrackItem, SavedPlaylist } from "../store/playlists";
 import type { AppSettings } from "../store/settings";
 
 export interface ModalCallbacks {
   readonly onPlayLocal: (track: LocalTrack, index: number) => void;
+  readonly onPlayR2: (track: R2TrackItem, index: number) => void;
   readonly onPlayPlaylistTrack: (tracks: readonly PlaylistTrackItem[], index: number) => void;
   readonly onViewSnapshot: (entry: SnapshotManifestEntry) => void;
   readonly onSearchRemote: (query: string) => Promise<readonly ItunesSearchResult[]>;
@@ -26,6 +27,8 @@ export interface ModalsManager {
   closeAll(): void;
   renderLibrary(
     tracks: readonly LocalTrack[],
+    r2Tracks: readonly R2TrackItem[],
+    r2Configured: boolean,
     playlists: readonly SavedPlaylist[],
     snapshots: readonly SnapshotManifestEntry[]
   ): void;
@@ -56,6 +59,7 @@ export function createModalsManager(
     <div class="modal-tabs">
       <button class="tab-btn active" type="button" data-tab="playlists">Playlists</button>
       <button class="tab-btn" type="button" data-tab="local">Local</button>
+      <button class="tab-btn" type="button" data-tab="r2">Cloud R2</button>
       <button class="tab-btn" type="button" data-tab="snapshot">Snapshot</button>
     </div>
     <div class="modal-input-row" id="plImportBar">
@@ -125,9 +129,11 @@ export function createModalsManager(
   root.appendChild(searchModal);
   root.appendChild(studioModal);
 
-  let activeTab: "playlists" | "local" | "snapshot" = "playlists";
+  let activeTab: "playlists" | "local" | "r2" | "snapshot" = "playlists";
   let openPlaylist: SavedPlaylist | null = null;
   let cachedTracks: readonly LocalTrack[] = [];
+  let cachedR2Tracks: readonly R2TrackItem[] = [];
+  let cachedR2Configured = false;
   let cachedPlaylists: readonly SavedPlaylist[] = [];
   let cachedSnapshots: readonly SnapshotManifestEntry[] = [];
   let blurState = initialSettings.blurFocus;
@@ -226,7 +232,14 @@ export function createModalsManager(
       return;
     }
 
-    if (hdr) hdr.textContent = activeTab === "local" ? "Local Audio Folder" : "Bundled Snapshot";
+    if (hdr) {
+      hdr.textContent =
+        activeTab === "local"
+          ? "Local Audio Folder (OPFS)"
+          : activeTab === "r2"
+            ? "Cloudflare R2 Library"
+            : "Bundled Snapshot";
+    }
 
     if (activeTab === "local") {
       if (cachedTracks.length === 0) {
@@ -244,11 +257,41 @@ export function createModalsManager(
             <span class="row-title">${escapeHtml(track.title)}</span>
             <span class="row-sub">${escapeHtml(track.artist)}</span>
           </span>
-          <span class="row-pill">Play</span>
+          <span class="row-pill">Local</span>
         `;
         row.addEventListener("click", () => {
           closeAll();
           callbacks.onPlayLocal(track, idx);
+        });
+        list.appendChild(row);
+      });
+    } else if (activeTab === "r2") {
+      if (!cachedR2Configured) {
+        list.innerHTML =
+          '<div class="modal-empty">Cloudflare R2 not bound yet. Create bucket ezlyrics-music in Cloudflare R2 and attach it to your Worker as MUSIC_BUCKET.</div>';
+        return;
+      }
+      if (cachedR2Tracks.length === 0) {
+        list.innerHTML =
+          '<div class="modal-empty">MUSIC_BUCKET is connected and empty. Upload MP3 or M4A files using node scripts/upload-r2.mjs.</div>';
+        return;
+      }
+      cachedR2Tracks.forEach((track, idx) => {
+        const mb = (track.size / (1024 * 1024)).toFixed(1);
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "modal-row";
+        row.innerHTML = `
+          <span class="row-index">${idx + 1}</span>
+          <span class="row-meta">
+            <span class="row-title">${escapeHtml(track.title)}</span>
+            <span class="row-sub">${escapeHtml(track.artist || "R2 Cloud")} · ${mb} MB</span>
+          </span>
+          <span class="row-pill">R2</span>
+        `;
+        row.addEventListener("click", () => {
+          closeAll();
+          callbacks.onPlayR2(track, idx);
         });
         list.appendChild(row);
       });
@@ -277,7 +320,8 @@ export function createModalsManager(
   libModal.querySelectorAll<HTMLButtonElement>(".tab-btn[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const t = btn.dataset.tab;
-      activeTab = t === "local" ? "local" : t === "snapshot" ? "snapshot" : "playlists";
+      activeTab =
+        t === "local" ? "local" : t === "r2" ? "r2" : t === "snapshot" ? "snapshot" : "playlists";
       openPlaylist = null;
       libModal.querySelectorAll(".tab-btn[data-tab]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
@@ -452,8 +496,10 @@ export function createModalsManager(
       if (!wasOpen) studioModal.classList.add("open");
     },
     closeAll,
-    renderLibrary(tracks, playlists, snapshots): void {
+    renderLibrary(tracks, r2Tracks, r2Configured, playlists, snapshots): void {
       cachedTracks = tracks;
+      cachedR2Tracks = r2Tracks;
+      cachedR2Configured = r2Configured;
       cachedPlaylists = playlists;
       cachedSnapshots = snapshots;
       if (libModal.classList.contains("open")) paintLibraryList();

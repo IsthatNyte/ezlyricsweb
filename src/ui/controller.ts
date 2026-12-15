@@ -2,11 +2,13 @@ import { createAudioEngine } from "../audio";
 import { resolveLyrics } from "../lyrics/resolver";
 import {
   buildWorkerCoverUrl,
+  fetchR2Library,
   fetchSnapshotManifest,
   fetchWorkerImportPlaylist,
   fetchWorkerItunesSearch,
   fetchWorkerStream,
   type ItunesSearchResult,
+  type R2TrackItem,
   type SnapshotManifestEntry,
 } from "../net/api";
 import {
@@ -116,6 +118,8 @@ export function initAppController(): void {
 
   let settings: AppSettings = loadSettings();
   let library: LocalTrack[] = [];
+  let r2Library: readonly R2TrackItem[] = [];
+  let r2Configured = false;
   let savedPlaylists: SavedPlaylist[] = [];
   let snapshots: readonly SnapshotManifestEntry[] = [];
   let recentItems: PlaylistTrackItem[] = [];
@@ -296,6 +300,34 @@ export function initAppController(): void {
     lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
   }
 
+  async function playR2Track(track: R2TrackItem, index: number): Promise<void> {
+    const token = ++loadToken;
+    activeTrack = null;
+    activeQueue = r2Library.map((t) => ({ title: t.title, artist: t.artist, duration: 0 }));
+    queueIndex = index;
+    recordRecent({ title: track.title, artist: track.artist, duration: 0 });
+
+    if (trackTitle) trackTitle.textContent = track.title;
+    if (trackArtist) trackArtist.textContent = track.artist || "R2 Cloud";
+    const coverUrl = buildWorkerCoverUrl(track.artist, track.title);
+    setCoverArtwork(coverUrl);
+
+    hasAudioLoaded = true;
+    await audio.loadSource(track.streamUrl, {
+      title: track.title,
+      artist: track.artist || "R2 Cloud",
+      artworkUrl: coverUrl,
+    });
+    await audio.play().catch(() => showToast("Click Play to start audio"));
+    syncPopout();
+
+    const doc = await resolveLyrics(track.artist, track.title, 0, null, (upgraded) => {
+      if (token === loadToken) lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
+    });
+    if (token !== loadToken) return;
+    lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
+  }
+
   async function playAnyTrack(item: PlaylistTrackItem): Promise<void> {
     // Tier 1: Check local OPFS library first (100% offline!)
     const localIdx = library.findIndex(
@@ -307,6 +339,25 @@ export function initAppController(): void {
       const localTrack = library[localIdx];
       if (localTrack) {
         await playLocalTrack(localTrack, localIdx);
+        return;
+      }
+    }
+
+    // Tier 2: Check Cloudflare R2 bucket library for full-length song
+    const mainArtist = (item.artist.split(",")[0] ?? "").trim().toLowerCase();
+    const wantTitle = item.title.trim().toLowerCase();
+    const r2Idx = r2Library.findIndex((t) => {
+      const tTitle = t.title.toLowerCase();
+      const tArtist = t.artist.toLowerCase();
+      const titleHit = tTitle === wantTitle || tTitle.includes(wantTitle) || wantTitle.includes(tTitle);
+      if (!titleHit) return false;
+      if (!mainArtist || !tArtist) return true;
+      return tArtist.includes(mainArtist) || mainArtist.includes(tArtist);
+    });
+    if (r2Idx >= 0) {
+      const r2Track = r2Library[r2Idx];
+      if (r2Track) {
+        await playR2Track(r2Track, r2Idx);
         return;
       }
     }
@@ -419,7 +470,7 @@ export function initAppController(): void {
     showToast("Choose a local folder with MP3, M4A, WAV, or FLAC files...");
     try {
       library = await importLocalMusicFolder((done, total) => showToast(`Imported ${done}/${total} tracks`));
-      modals.renderLibrary(library, savedPlaylists, snapshots);
+      modals.renderLibrary(library, r2Library, r2Configured, savedPlaylists, snapshots);
       const q = await getStorageQuota();
       modals.renderQuota(q.usageBytes, q.quotaBytes);
       showToast(`Library ready: ${library.length} tracks`);
@@ -434,6 +485,7 @@ export function initAppController(): void {
 
   const modals = createModalsManager(appEl, settings, {
     onPlayLocal: (track, idx) => void playLocalTrack(track, idx),
+    onPlayR2: (track, idx) => void playR2Track(track, idx),
     onPlayPlaylistTrack: (tracks, idx) => {
       activeQueue = [...tracks];
       queueIndex = idx;
@@ -473,7 +525,7 @@ export function initAppController(): void {
         album: item.collectionName,
       }).then((updated) => {
         library = updated;
-        modals.renderLibrary(library, savedPlaylists, snapshots);
+        modals.renderLibrary(library, r2Library, r2Configured, savedPlaylists, snapshots);
         const refreshed = library.find((t) => t.id === targetId);
         if (refreshed) {
           activeTrack = refreshed;
@@ -497,7 +549,7 @@ export function initAppController(): void {
           tracks: res.tracks,
         };
         savedPlaylists = await upsertPlaylist(pl);
-        modals.renderLibrary(library, savedPlaylists, snapshots);
+        modals.renderLibrary(library, r2Library, r2Configured, savedPlaylists, snapshots);
         showToast(`Imported "${pl.name}" (${pl.tracks.length} tracks)`);
       } else {
         showToast(res.error ?? "Playlist import failed");
@@ -512,7 +564,7 @@ export function initAppController(): void {
       for (const pl of imported) {
         savedPlaylists = await upsertPlaylist(pl);
       }
-      modals.renderLibrary(library, savedPlaylists, snapshots);
+      modals.renderLibrary(library, r2Library, r2Configured, savedPlaylists, snapshots);
       showToast(`Imported ${imported.length} playlist(s)`);
     },
     onExportPlaylistJson: (pl) => {
@@ -695,22 +747,37 @@ export function initAppController(): void {
     }
   });
 
-  // Boot offline library, saved playlists, and bundled snapshot manifest
+  // Boot offline library, R2 cloud library, saved playlists, and bundled snapshot manifest
   void Promise.all([
     loadLibraryIndex(),
+    fetchR2Library(),
     loadSavedPlaylists(),
     fetchSnapshotManifest(),
     getStorageQuota(),
-  ]).then(([lib, pls, snap, quota]) => {
+  ]).then(([lib, r2Res, pls, snap, quota]) => {
     library = lib;
+    r2Library = r2Res.tracks;
+    r2Configured = r2Res.configured;
     savedPlaylists = pls;
     snapshots = snap;
-    modals.renderLibrary(library, savedPlaylists, snapshots);
+    modals.renderLibrary(library, r2Library, r2Configured, savedPlaylists, snapshots);
     modals.renderQuota(quota.usageBytes, quota.quotaBytes);
 
     if (library.length > 0) {
       const first = library[0];
       if (first) void playLocalTrack(first, 0);
+    } else if (r2Library.length > 0) {
+      const firstR2 = r2Library[0];
+      if (firstR2) {
+        activeQueue = r2Library.map((t) => ({ title: t.title, artist: t.artist, duration: 0 }));
+        queueIndex = 0;
+        if (trackTitle) trackTitle.textContent = firstR2.title;
+        if (trackArtist) trackArtist.textContent = firstR2.artist || "R2 Cloud";
+        setCoverArtwork(buildWorkerCoverUrl(firstR2.artist, firstR2.title));
+        void resolveLyrics(firstR2.artist, firstR2.title, 0, null).then((doc) => {
+          lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
+        });
+      }
     } else if (snapshots.length > 0) {
       const firstSnap = snapshots[0];
       if (firstSnap) {

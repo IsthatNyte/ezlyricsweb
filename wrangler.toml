@@ -6,3 +6,11 @@ compatibility_date = "2026-01-01"
 directory = "./dist"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
+
+# Optional Cloudflare R2 binding for full-length cloud music library.
+# Create bucket "ezlyrics-music" in Cloudflare R2, then attach it in
+# Workers -> ezlyricsweb -> Settings -> Bindings as MUSIC_BUCKET
+# (or uncomment the 3 lines below once the bucket exists):
+# [[r2_buckets]]
+# binding = "MUSIC_BUCKET"
+# bucket_name = "ezlyrics-music"
