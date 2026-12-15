@@ -9,7 +9,7 @@ export type PartKey = "cover" | "trackinfo" | "visualizer" | "controls" | "lyric
 
 type LayoutMap = Record<PartKey, PartTransform>;
 
-const STORAGE_KEY = "ezlyrics_layout_v1";
+const STORAGE_KEY = "ezlyrics_layout_v2";
 const SNAP_PX = 12;
 
 const PART_LABELS: Record<PartKey, string> = {
@@ -74,7 +74,8 @@ export interface GridEditorController {
 
 export function createGridEditor(
   appRoot: HTMLElement,
-  onToast: (msg: string) => void
+  onToast: (msg: string) => void,
+  onPartResize?: () => void
 ): GridEditorController {
   let layout = loadLayout();
   let editMode = false;
@@ -91,15 +92,54 @@ export function createGridEditor(
   const partEls = new Map<PartKey, HTMLElement>();
   const keys: PartKey[] = ["cover", "trackinfo", "visualizer", "controls", "lyrics"];
 
+  function clampOffset(el: HTMLElement, x: number, y: number): { x: number; y: number } {
+    const vw = window.innerWidth || 960;
+    const vh = window.innerHeight || 580;
+    const maxX = Math.max(24, Math.floor(vw * 0.38));
+    const maxY = Math.max(24, Math.floor(vh * 0.35));
+    const clampedX = Math.max(-maxX, Math.min(maxX, x));
+    const clampedY = Math.max(-maxY, Math.min(maxY, y));
+    // Guard against pushing the element's left edge past x=8px
+    const rect = el.getBoundingClientRect();
+    const curShiftX = Number(el.dataset.shiftX || "0");
+    const baseLeft = rect.left - curShiftX;
+    const minAllowedX = 8 - baseLeft;
+    const maxAllowedX = vw - 8 - (baseLeft + rect.width);
+    const safeX =
+      minAllowedX <= maxAllowedX
+        ? Math.max(minAllowedX, Math.min(maxAllowedX, clampedX))
+        : 0;
+    return { x: Math.round(safeX), y: Math.round(clampedY) };
+  }
+
   function applyPart(key: PartKey): void {
     const el = partEls.get(key);
     if (!el) return;
     const st = layout[key];
     el.classList.toggle("part-hidden", st.hidden);
-    if (st.x === 0 && st.y === 0 && st.scale === 1) {
+
+    // Apply real layout scaling per part so elements resize cleanly without clipping or overlapping
+    const rootStyle = document.documentElement.style;
+    const sc = st.scale.toFixed(3);
+    if (key === "cover") {
+      rootStyle.setProperty("--part-cover-scale", sc);
+    } else if (key === "trackinfo") {
+      rootStyle.setProperty("--part-title-scale", sc);
+    } else if (key === "visualizer") {
+      rootStyle.setProperty("--part-vis-scale", sc);
+    } else if (key === "controls") {
+      rootStyle.setProperty("--part-ctrl-scale", sc);
+    } else if (key === "lyrics") {
+      rootStyle.setProperty("--part-lyrics-scale", sc);
+    }
+
+    if (st.x === 0 && st.y === 0) {
+      el.dataset.shiftX = "0";
       el.style.transform = "";
     } else {
-      el.style.transform = `translate3d(${st.x}px, ${st.y}px, 0) scale(${st.scale.toFixed(3)})`;
+      const safe = clampOffset(el, st.x, st.y);
+      el.dataset.shiftX = String(safe.x);
+      el.style.transform = `translate3d(${safe.x}px, ${safe.y}px, 0)`;
     }
   }
 
@@ -159,19 +199,24 @@ export function createGridEditor(
       e.preventDefault();
       e.stopPropagation();
       const startX = e.clientX;
+      const startY = e.clientY;
       const origScale = layout[key].scale;
       el.classList.add("dragging-part");
 
       const onMove = (mv: PointerEvent): void => {
         const dx = mv.clientX - startX;
-        layout[key].scale = Math.max(0.55, Math.min(1.6, origScale + dx / 180));
+        const dy = mv.clientY - startY;
+        const delta = (dx + dy) * 0.5;
+        layout[key].scale = Math.max(0.6, Math.min(1.5, origScale + delta / 180));
         applyPart(key);
+        if (key === "visualizer") onPartResize?.();
       };
       const onUp = (): void => {
         el.classList.remove("dragging-part");
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         saveLayout(layout);
+        onPartResize?.();
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
@@ -179,6 +224,10 @@ export function createGridEditor(
 
     applyPart(key);
   }
+
+  window.addEventListener("resize", () => {
+    for (const k of keys) applyPart(k);
+  });
 
   function renderAddDropdown(): void {
     addDropdown.innerHTML = `<div class="modal-header"><span>UI Parts</span></div>`;

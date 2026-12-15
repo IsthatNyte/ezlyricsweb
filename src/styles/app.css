@@ -1561,3 +1561,67 @@ body.is-playing .cover-wrap.var-disc .cover-img {
   flex: 1;
   min-width: 0;
 }
+
+/* ==========================================================================
+   Proportional Part Resizing & Narrow Viewport Scaling Guards
+   ========================================================================== */
+:root {
+  --part-cover-scale: 1;
+  --part-title-scale: 1;
+  --part-vis-scale: 1;
+  --part-ctrl-scale: 1;
+  --part-lyrics-scale: 1;
+}
+
+.cover-wrap {
+  width: min(calc(var(--cover-size) * var(--part-cover-scale, 1)), calc(100vw - 36px), calc(100dvh - 220px));
+  height: min(calc(var(--cover-size) * var(--part-cover-scale, 1)), calc(100vw - 36px), calc(100dvh - 220px));
+}
+
+.player-column {
+  max-width: min(calc(var(--cover-size) * max(1, var(--part-cover-scale, 1)) + 40px), calc(100vw - 24px));
+}
+
+.track-meta {
+  max-width: 100%;
+}
+
+.track-title {
+  font-size: calc(clamp(1.1rem, 2.2vw, 1.48rem) * var(--part-title-scale, 1));
+}
+
+.track-artist {
+  font-size: calc(clamp(0.84rem, 1.4vw, 1rem) * var(--part-title-scale, 1));
+}
+
+.wave-wrap {
+  width: min(calc(100% * var(--part-vis-scale, 1)), calc(100vw - 36px));
+  max-width: 100%;
+}
+
+.controls-carousel {
+  transform-origin: center center;
+  zoom: var(--part-ctrl-scale, 1);
+  max-width: calc(100vw - 24px);
+}
+
+.lyrics-column .lyric-line {
+  font-size: calc(var(--lyric-size) * var(--part-lyrics-scale, 1));
+}
+
+@media (max-width: 560px) {
+  .topbar {
+    padding: 0 8px;
+  }
+
+  .topbar-actions,
+  .secret-bar {
+    gap: 4px;
+  }
+
+  .win-icon-btn,
+  .secret-btn {
+    width: 26px;
+    height: 24px;
+  }
+}

@@ -225,7 +225,7 @@ export function initAppController(): void {
     if (dur > 0) audio.seek(ratio * dur);
   });
   const coverPulse = createCoverPulse(coverWrap, coverStage, coverGlare);
-  const gridEditor = createGridEditor(appEl, showToast);
+  const gridEditor = createGridEditor(appEl, showToast, () => visualizer.resize());
   const windowMode = createWindowModeController(() => visualizer.resize());
 
   function syncPopout(): void {
