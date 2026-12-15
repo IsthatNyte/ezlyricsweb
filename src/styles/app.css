@@ -1147,3 +1147,182 @@ body.edit-mode .part-scale-handle {
   transform: translateY(0) scale(1);
   pointer-events: auto;
 }
+
+/* ==========================================================================
+   PWA Window Controls Overlay (Native Windows / ChromeOS Titlebar Blend)
+   ========================================================================== */
+@media (display-mode: window-controls-overlay) {
+  .topbar {
+    height: env(titlebar-area-height, 46px);
+    padding-left: calc(env(titlebar-area-x, 0px) + 12px);
+    padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 12px);
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+
+  .topbar button,
+  .topbar input,
+  .topbar a {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+}
+
+/* ==========================================================================
+   1:1 Desktop Sizing Modes & Smooth Spring Transitions
+   - Expanded (960x580): 2-column cover + synced lyrics
+   - Compact (380x620): centered cover-only vertical card (#imakeart style)
+   - Mini (360x136): horizontal compact player bar (DUCKWORTH. style)
+   ========================================================================== */
+.stage-grid,
+.player-column,
+.lyrics-column,
+.cover-wrap,
+.track-meta,
+.wave-wrap,
+.controls-carousel {
+  transition:
+    opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    max-width 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    padding 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Compact Mode (380x620) */
+body.mode-compact .stage-grid {
+  grid-template-columns: 1fr;
+  justify-items: center;
+  align-items: center;
+  gap: 0;
+  padding: 8px 20px 18px;
+}
+
+body.mode-compact .lyrics-column {
+  display: none;
+  opacity: 0;
+  transform: translateX(24px);
+  pointer-events: none;
+}
+
+body.mode-compact .player-column {
+  max-width: 340px;
+  width: 100%;
+  margin: 0 auto;
+  align-items: center;
+  text-align: center;
+}
+
+body.mode-compact .cover-wrap {
+  --cover-size: clamp(210px, min(68vw, 44vh), 290px);
+}
+
+body.mode-compact .track-meta {
+  align-items: center;
+  text-align: center;
+}
+
+/* Mini Mode (360x136 horizontal bar) */
+body.mode-mini .topbar {
+  height: 34px;
+  padding: 0 10px;
+  border-bottom-color: transparent;
+  background: transparent;
+}
+
+body.mode-mini #btnSearch,
+body.mode-mini #btnPlaylists,
+body.mode-mini #btnPickFolder,
+body.mode-mini #btnLayoutMode,
+body.mode-mini #btnFullscreen,
+body.mode-mini .secret-bar {
+  display: none;
+}
+
+body.mode-mini .brand-logo {
+  height: 18px;
+}
+
+body.mode-mini .stage-grid {
+  grid-template-columns: 1fr;
+  padding: 2px 12px 10px;
+  gap: 0;
+  align-items: center;
+}
+
+body.mode-mini .lyrics-column {
+  display: none;
+}
+
+body.mode-mini .player-column {
+  display: grid;
+  grid-template-columns: 76px 1fr;
+  grid-template-rows: auto auto auto;
+  column-gap: 12px;
+  row-gap: 4px;
+  align-items: center;
+  width: 100%;
+  max-width: 420px;
+  margin: 0 auto;
+}
+
+body.mode-mini .cover-wrap {
+  grid-column: 1;
+  grid-row: 1 / span 3;
+  --cover-size: 72px;
+  width: 72px;
+  height: 72px;
+}
+
+body.mode-mini .track-meta {
+  grid-column: 2;
+  grid-row: 1;
+  align-items: center;
+  text-align: center;
+  gap: 1px;
+}
+
+body.mode-mini .track-title {
+  font-size: 0.96rem;
+}
+
+body.mode-mini .track-artist {
+  font-size: 0.74rem;
+}
+
+body.mode-mini .wave-wrap {
+  grid-column: 2;
+  grid-row: 2;
+}
+
+body.mode-mini .wave-canvas {
+  height: 16px;
+}
+
+body.mode-mini .time-row {
+  display: none;
+}
+
+body.mode-mini .controls-carousel {
+  grid-column: 2;
+  grid-row: 3;
+  justify-content: center;
+}
+
+body.mode-mini .carousel-arrow,
+body.mode-mini #btnLoop,
+body.mode-mini #btnShuffle,
+body.mode-mini #btnQueue {
+  display: none;
+}
+
+body.mode-mini .play-circle-btn {
+  width: 32px;
+  height: 32px;
+}
+
+body.mode-mini .win-icon-btn {
+  width: 26px;
+  height: 24px;
+}

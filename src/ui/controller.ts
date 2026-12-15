@@ -1,5 +1,6 @@
 import { createAudioEngine } from "../audio";
 import { resolveLyrics } from "../lyrics/resolver";
+import { createWindowModeController } from "../pwa/windowMode";
 import {
   buildWorkerCoverUrl,
   fetchR2Library,
@@ -207,6 +208,7 @@ export function initAppController(): void {
   });
   const coverPulse = createCoverPulse(coverWrap, coverStage, coverGlare);
   const gridEditor = createGridEditor(appEl, showToast);
+  const windowMode = createWindowModeController(() => visualizer.resize());
 
   function syncPopout(): void {
     popoutMini.update({
@@ -303,10 +305,14 @@ export function initAppController(): void {
 
     const localLrc = await getLocalLrcText(track);
     const doc = await resolveLyrics(track.artist, track.title, track.duration, localLrc, (upgraded) => {
-      if (token === loadToken) lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
+      if (token === loadToken) {
+        lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
+        windowMode.applyAutoForLyrics(upgraded.lines.length > 0);
+      }
     });
     if (token !== loadToken) return;
     lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
+    windowMode.applyAutoForLyrics(doc.lines.length > 0);
   }
 
   async function playR2Track(track: R2TrackItem, index: number): Promise<void> {
@@ -331,10 +337,14 @@ export function initAppController(): void {
     syncPopout();
 
     const doc = await resolveLyrics(track.artist, track.title, 0, null, (upgraded) => {
-      if (token === loadToken) lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
+      if (token === loadToken) {
+        lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
+        windowMode.applyAutoForLyrics(upgraded.lines.length > 0);
+      }
     });
     if (token !== loadToken) return;
     lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
+    windowMode.applyAutoForLyrics(doc.lines.length > 0);
   }
 
   async function playAnyTrack(item: PlaylistTrackItem): Promise<void> {
@@ -390,6 +400,7 @@ export function initAppController(): void {
 
     if (token !== loadToken) return;
     lyricsRenderer.setLyrics(lyricsDoc.lines, (sec) => audio.seek(sec));
+    windowMode.applyAutoForLyrics(lyricsDoc.lines.length > 0);
 
     if (streamRes && streamRes.ok && streamRes.streamUrl) {
       hasAudioLoaded = true;
@@ -651,6 +662,14 @@ export function initAppController(): void {
         settings.accentColor,
     });
   };
+  document.getElementById("btnLayoutMode")?.addEventListener("click", () => {
+    const next = windowMode.toggleCompact();
+    showToast(next === "compact" ? "Compact View (380x620)" : "Expanded Lyrics View (960x580)");
+  });
+  document.getElementById("btnMiniMode")?.addEventListener("click", () => {
+    const next = windowMode.toggleMini();
+    showToast(next === "mini" ? "Mini Bar Mode (360x136)" : "Restored View");
+  });
   document.getElementById("btnPopoutTop")?.addEventListener("click", openPopout);
   document.getElementById("extraPopoutBtn")?.addEventListener("click", openPopout);
   document.getElementById("btnFullscreen")?.addEventListener("click", () => {
