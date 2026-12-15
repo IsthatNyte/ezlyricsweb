@@ -117,6 +117,7 @@ export function initAppController(): void {
   }
 
   let settings: AppSettings = loadSettings();
+  let activeAccentColor = settings.accentColor;
   let library: LocalTrack[] = [];
   let r2Library: readonly R2TrackItem[] = [];
   let r2Configured = false;
@@ -143,6 +144,11 @@ export function initAppController(): void {
     if (!coverImg) return;
     if (url && url.trim().length > 0) {
       activeCoverUrl = url;
+      if (!/^https?:\/\//i.test(url)) {
+        coverImg.crossOrigin = "anonymous";
+      } else {
+        coverImg.removeAttribute("crossorigin");
+      }
       coverImg.src = url;
       coverImg.classList.remove("is-placeholder");
       coverImg.onerror = () => {
@@ -163,7 +169,9 @@ export function initAppController(): void {
         }
         const dom = extractDominantColorFromImage(coverImg);
         if (dom) {
+          activeAccentColor = dom;
           document.documentElement.style.setProperty("--ui-accent", dom);
+          syncPopout();
         }
       };
     } else {
@@ -179,8 +187,9 @@ export function initAppController(): void {
   }
 
   function applySettingsToDom(): void {
+    activeAccentColor = settings.accentColor;
     document.documentElement.style.setProperty("--ui-font", settings.fontFamily);
-    document.documentElement.style.setProperty("--ui-accent", settings.accentColor);
+    document.documentElement.style.setProperty("--ui-accent", activeAccentColor);
     if (settings.fontSizePx !== 26) {
       document.documentElement.style.setProperty("--lyric-size", `${settings.fontSizePx}px`);
     }
@@ -397,8 +406,8 @@ export function initAppController(): void {
       syncPopout();
       showToast(
         settings.directFallback
-          ? "No audio found for this track (load local Folder or R2)"
-          : "Worker unavailable (enable Direct Fallback in Theme Studio or load local Folder)"
+          ? "No full-track audio found (load local Folder or Cloudflare R2)"
+          : "No Worker full-track stream (enable Direct Fallback in Theme Studio for full YouTube playback)"
       );
     }
   }
@@ -815,7 +824,7 @@ export function initAppController(): void {
       if (timeCurrent) timeCurrent.textContent = formatTime(cur);
     }
 
-    visualizer.draw(bands, dur > 0 ? cur / dur : 0, settings.accentColor, playing);
+    visualizer.draw(bands, dur > 0 ? cur / dur : 0, activeAccentColor, playing);
     coverPulse.update(bands, playing);
     lyricsRenderer.update(cur);
 

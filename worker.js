@@ -480,65 +480,36 @@ async function handleStreamResolve(url, env) {
     // Fallback to Deezer
   }
 
-  // 2. Reliable Cloudflare-friendly fallback: Deezer audio stream proxied through /api/media
+  // 2. Resolve full-length YouTube videoId for opt-in Worker Bypass (no 30s Deezer/iTunes previews)
   try {
-    const dzRes = await fetch(
-      `https://api.deezer.com/search?q=${encodeURIComponent(q)}&limit=3`,
+    const ytQuery = `${q} official audio`;
+    const ytRes = await fetch(
+      `https://www.youtube.com/results?search_query=${encodeURIComponent(ytQuery)}`,
       {
-        headers: { "User-Agent": API_USER_AGENT, Accept: "application/json" },
-        signal: AbortSignal.timeout(3500),
-        cf: { cacheTtl: 86400, cacheEverything: true },
+        headers: {
+          "User-Agent": USER_AGENT,
+          "Accept-Language": "en-US,en;q=0.9",
+        },
+        signal: AbortSignal.timeout(4000),
+        cf: { cacheTtl: 21600, cacheEverything: true },
       }
     );
-    if (dzRes.ok) {
-      const dzData = await dzRes.json();
-      const hit = Array.isArray(dzData?.data)
-        ? dzData.data.find((r) => typeof r?.preview === "string" && r.preview)
-        : null;
-      if (hit) {
+    if (ytRes.ok) {
+      const html = await ytRes.text();
+      const m =
+        /"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"/.exec(html) ||
+        /"videoId":"([A-Za-z0-9_-]{11})"/.exec(html);
+      if (m && m[1]) {
         return jsonResponse(
           {
-            ok: true,
-            streamUrl: `/api/media?u=${encodeURIComponent(hit.preview)}`,
+            ok: false,
+            youtubeId: m[1],
             coverUrl,
-            duration: 30,
-            source: "deezer",
+            source: "youtube-bypass",
+            error: "No direct Worker full-track stream; use Direct Fallback",
           },
           200,
-          300
-        );
-      }
-    }
-  } catch {
-    // Fallback to iTunes
-  }
-
-  // 3. Secondary fallback: iTunes preview proxied through /api/media
-  try {
-    const itRes = await fetch(
-      `https://itunes.apple.com/search?term=${encodeURIComponent(`${title} ${mainArtist}`.trim())}&entity=song&limit=3`,
-      {
-        headers: { "User-Agent": API_USER_AGENT, Accept: "application/json" },
-        signal: AbortSignal.timeout(3000),
-        cf: { cacheTtl: 86400, cacheEverything: true },
-      }
-    );
-    if (itRes.ok) {
-      const itData = await itRes.json();
-      const hit = Array.isArray(itData?.results)
-        ? itData.results.find((r) => typeof r?.previewUrl === "string" && r.previewUrl)
-        : null;
-      if (hit) {
-        return jsonResponse(
-          {
-            ok: true,
-            streamUrl: `/api/media?u=${encodeURIComponent(hit.previewUrl)}`,
-            coverUrl,
-            duration: 30,
-            source: "preview",
-          },
-          200,
-          300
+          21600
         );
       }
     }
@@ -546,7 +517,7 @@ async function handleStreamResolve(url, env) {
     // Ignore
   }
 
-  return jsonResponse({ ok: false, error: "Audio source unavailable" }, 404, 60);
+  return jsonResponse({ ok: false, coverUrl, error: "No full-track source available" }, 404, 60);
 }
 
 async function handleSpotifyImport(url) {

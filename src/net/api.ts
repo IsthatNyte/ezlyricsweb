@@ -37,6 +37,7 @@ export interface ItunesSearchResult {
 export interface WorkerStreamResponse {
   readonly ok: boolean;
   readonly streamUrl?: string;
+  readonly youtubeId?: string;
   readonly coverUrl?: string;
   readonly duration?: number;
   readonly source?: string;
@@ -156,18 +157,31 @@ export async function fetchWorkerStream(
   title: string,
   allowDirectFallback = false
 ): Promise<WorkerStreamResponse | null> {
+  let workerPayload: WorkerStreamResponse | null = null;
   try {
     const params = new URLSearchParams({ artist, title });
     const res = await fetch(`/api/stream?${params.toString()}`);
     if (res.ok) {
-      const data = (await res.json()) as WorkerStreamResponse;
-      if (data.ok && data.streamUrl) return data;
+      workerPayload = (await res.json()) as WorkerStreamResponse;
+      if (workerPayload.ok && workerPayload.streamUrl) return workerPayload;
     }
   } catch {
-    // Fall through to optional direct fallback
+    // Fall through to optional direct bypass
   }
 
+  // Worker bypass (Direct Fallback): play full-length YouTube track when Worker has no direct MP3
   if (allowDirectFallback) {
+    if (workerPayload?.youtubeId) {
+      return {
+        ok: true,
+        streamUrl: `youtube:${workerPayload.youtubeId}`,
+        ...(workerPayload.coverUrl ? { coverUrl: workerPayload.coverUrl } : {}),
+        duration: 0,
+        source: "youtube-direct",
+      };
+    }
+
+    // If Worker itself is unreachable (e.g. GitHub Pages), fall back to iTunes metadata/preview
     const q = `${title} ${artist.split(",")[0] ?? ""}`.trim();
     const list = await directItunesJsonp(q, 3);
     const hit = list.find((r) => typeof r.previewUrl === "string" && r.previewUrl.length > 0);
@@ -184,7 +198,7 @@ export async function fetchWorkerStream(
     }
   }
 
-  return null;
+  return workerPayload;
 }
 
 export async function fetchWorkerImportPlaylist(

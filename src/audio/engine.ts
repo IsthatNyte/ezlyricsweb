@@ -13,6 +13,72 @@ const BAND_EDGES_HZ: readonly (readonly [number, number])[] = [
 
 const BAND_WEIGHTS: readonly number[] = [1.3, 1.22, 1.05, 1.0, 1.08, 1.2, 1.32, 1.4];
 
+interface YTPlayerInstance {
+  playVideo(): void;
+  pauseVideo(): void;
+  stopVideo(): void;
+  seekTo(seconds: number, allowSeekAhead?: boolean): void;
+  setVolume(volume: number): void;
+  getCurrentTime(): number;
+  getDuration(): number;
+  getPlayerState(): number;
+  loadVideoById(videoId: string): void;
+  destroy(): void;
+}
+
+interface YTGlobal {
+  readonly Player: new (
+    el: HTMLElement | string,
+    opts: {
+      readonly host?: string;
+      readonly width?: string | number;
+      readonly height?: string | number;
+      readonly videoId?: string;
+      readonly playerVars?: Readonly<Record<string, number | string>>;
+      readonly events?: {
+        readonly onReady?: () => void;
+        readonly onStateChange?: (ev: { readonly data: number }) => void;
+      };
+    }
+  ) => YTPlayerInstance;
+}
+
+let ytApiPromise: Promise<YTGlobal | null> | null = null;
+
+function loadYoutubeIframeApi(): Promise<YTGlobal | null> {
+  if (ytApiPromise) return ytApiPromise;
+  ytApiPromise = new Promise((resolve) => {
+    if (typeof window === "undefined" || typeof document === "undefined") {
+      resolve(null);
+      return;
+    }
+    const win = window as unknown as {
+      YT?: YTGlobal;
+      onYouTubeIframeAPIReady?: () => void;
+    };
+    if (win.YT && typeof win.YT.Player === "function") {
+      resolve(win.YT);
+      return;
+    }
+    const prevReady = win.onYouTubeIframeAPIReady;
+    const timer = window.setTimeout(() => resolve(win.YT ?? null), 8000);
+    win.onYouTubeIframeAPIReady = () => {
+      window.clearTimeout(timer);
+      if (typeof prevReady === "function") prevReady();
+      resolve(win.YT ?? null);
+    };
+    const script = document.createElement("script");
+    script.src = "https://www.youtube.com/iframe_api";
+    script.async = true;
+    script.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    document.head.appendChild(script);
+  });
+  return ytApiPromise;
+}
+
 export function createAudioEngine(): AudioEngine {
   const audio = new Audio();
   audio.preload = "metadata";
@@ -21,10 +87,71 @@ export function createAudioEngine(): AudioEngine {
   // Separate unattached element for opt-in direct external URLs lacking CORS headers
   const directAudio = new Audio();
   directAudio.preload = "metadata";
-  let useDirect = false;
+  let mode: "local" | "direct" | "youtube" = "local";
+
+  let ytPlayer: YTPlayerInstance | null = null;
+  let ytReady = false;
+  let ytPlaying = false;
+  let ytPendingVideoId: string | null = null;
+  let ytHostDiv: HTMLDivElement | null = null;
 
   function activeEl(): HTMLAudioElement {
-    return useDirect ? directAudio : audio;
+    return mode === "direct" ? directAudio : audio;
+  }
+
+  async function ensureYoutubePlayer(videoId: string): Promise<void> {
+    ytPendingVideoId = videoId;
+    if (ytPlayer && ytReady) {
+      ytPlayer.loadVideoById(videoId);
+      ytPlayer.setVolume(Math.round(audio.volume * 100));
+      return;
+    }
+    const YT = await loadYoutubeIframeApi();
+    if (!YT || typeof document === "undefined") return;
+    if (!ytHostDiv) {
+      ytHostDiv = document.createElement("div");
+      ytHostDiv.id = "ezYtAudioHost";
+      ytHostDiv.style.cssText =
+        "position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;";
+      const inner = document.createElement("div");
+      ytHostDiv.appendChild(inner);
+      document.body.appendChild(ytHostDiv);
+      ytPlayer = new YT.Player(inner, {
+        host: "https://www.youtube-nocookie.com",
+        width: 1,
+        height: 1,
+        videoId,
+        playerVars: {
+          autoplay: 1,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          modestbranding: 1,
+          playsinline: 1,
+        },
+        events: {
+          onReady: () => {
+            ytReady = true;
+            ytPlayer?.setVolume(Math.round(audio.volume * 100));
+            if (ytPendingVideoId && mode === "youtube") {
+              ytPlayer?.playVideo();
+            }
+            emitState();
+          },
+          onStateChange: (ev) => {
+            if (mode !== "youtube") return;
+            // YT.PlayerState: 0 = ENDED, 1 = PLAYING, 2 = PAUSED
+            ytPlaying = ev.data === 1;
+            emitState();
+            if (ev.data === 0) {
+              for (const cb of endedListeners) cb();
+            }
+          },
+        },
+      });
+    } else if (ytPlayer && ytReady) {
+      ytPlayer.loadVideoById(videoId);
+    }
   }
 
   let ctx: AudioContext | null = null;
@@ -43,6 +170,17 @@ export function createAudioEngine(): AudioEngine {
   const endedListeners = new Set<() => void>();
 
   function getSnapshot(): AudioEngineState {
+    if (mode === "youtube") {
+      const cur = ytPlayer && ytReady ? ytPlayer.getCurrentTime() : 0;
+      const dur = ytPlayer && ytReady ? ytPlayer.getDuration() : 0;
+      return {
+        playing: ytPlaying,
+        currentTime: Number.isFinite(cur) ? cur : 0,
+        duration: Number.isFinite(dur) && dur > 0 ? dur : 0,
+        volume: audio.volume,
+        ready: ytReady,
+      };
+    }
     const el = activeEl();
     const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
     return {
@@ -141,22 +279,34 @@ export function createAudioEngine(): AudioEngine {
     async loadSource(source: string | File, meta?: AudioTrackMeta): Promise<void> {
       audio.pause();
       directAudio.pause();
+      if (ytPlayer && ytReady) {
+        try {
+          ytPlayer.stopVideo();
+        } catch {
+          // Ignore
+        }
+      }
+      ytPlaying = false;
       if (currentObjectUrl) {
         URL.revokeObjectURL(currentObjectUrl);
         currentObjectUrl = null;
       }
       if (source instanceof File) {
-        useDirect = false;
+        mode = "local";
         currentObjectUrl = URL.createObjectURL(source);
         audio.src = currentObjectUrl;
         audio.load();
+      } else if (source.startsWith("youtube:")) {
+        mode = "youtube";
+        const vidId = source.slice("youtube:".length).trim();
+        await ensureYoutubePlayer(vidId);
       } else if (/^https?:\/\//i.test(source)) {
-        useDirect = true;
+        mode = "direct";
         directAudio.volume = audio.volume;
         directAudio.src = source;
         directAudio.load();
       } else {
-        useDirect = false;
+        mode = "local";
         audio.src = source;
         audio.load();
       }
@@ -165,26 +315,48 @@ export function createAudioEngine(): AudioEngine {
     },
 
     async play(): Promise<void> {
+      if (mode === "youtube") {
+        if (ytPlayer && ytReady) {
+          ytPlayer.playVideo();
+          ytPlaying = true;
+          emitState();
+        }
+        return;
+      }
       const el = activeEl();
-      if (!useDirect) {
+      if (mode === "local") {
         ensureGraph();
         if (ctx && ctx.state === "suspended") {
           await ctx.resume().catch(() => {});
         }
       }
       await el.play();
-      if (!useDirect && ctx && ctx.state === "suspended") {
+      if (mode === "local" && ctx && ctx.state === "suspended") {
         await ctx.resume().catch(() => {});
       }
       emitState();
     },
 
     pause(): void {
+      if (mode === "youtube") {
+        if (ytPlayer && ytReady) ytPlayer.pauseVideo();
+        ytPlaying = false;
+        emitState();
+        return;
+      }
       activeEl().pause();
       emitState();
     },
 
     async togglePlay(): Promise<boolean> {
+      if (mode === "youtube") {
+        if (ytPlaying) {
+          engine.pause();
+          return false;
+        }
+        await engine.play();
+        return true;
+      }
       if (activeEl().paused) {
         await engine.play();
         return true;
@@ -194,6 +366,11 @@ export function createAudioEngine(): AudioEngine {
     },
 
     seek(seconds: number): void {
+      if (mode === "youtube") {
+        if (ytPlayer && ytReady) ytPlayer.seekTo(Math.max(0, seconds), true);
+        emitState();
+        return;
+      }
       const el = activeEl();
       const dur = engine.getDuration();
       const clamped = dur > 0 ? Math.max(0, Math.min(dur, seconds)) : Math.max(0, seconds);
@@ -205,32 +382,42 @@ export function createAudioEngine(): AudioEngine {
       const v = Math.max(0, Math.min(1, level));
       audio.volume = v;
       directAudio.volume = v;
+      if (ytPlayer && ytReady) ytPlayer.setVolume(Math.round(v * 100));
       emitState();
     },
 
     getTime(): number {
+      if (mode === "youtube") {
+        const cur = ytPlayer && ytReady ? ytPlayer.getCurrentTime() : 0;
+        return Number.isFinite(cur) ? cur : 0;
+      }
       const el = activeEl();
       return Number.isFinite(el.currentTime) ? el.currentTime : 0;
     },
 
     getDuration(): number {
+      if (mode === "youtube") {
+        const dur = ytPlayer && ytReady ? ytPlayer.getDuration() : 0;
+        return Number.isFinite(dur) && dur > 0 ? dur : 0;
+      }
       const el = activeEl();
       return Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
     },
 
     isPlaying(): boolean {
+      if (mode === "youtube") return ytPlaying;
       const el = activeEl();
       return !el.paused && !el.ended && el.readyState >= 2;
     },
 
     getFftBands(): Float32Array {
-      if (useDirect && engine.isPlaying()) {
-        // Gentle synthetic pulse when playing unattached direct fallback stream
-        const t = performance.now() * 0.004;
+      if ((mode === "direct" || mode === "youtube") && engine.isPlaying()) {
+        // Gentle synthetic pulse when playing unattached direct/YouTube fallback stream
+        const t = performance.now() * 0.0045;
         for (let i = 0; i < 8; i++) {
-          smoothBands[i] = 0.22 + 0.16 * Math.abs(Math.sin(t + i * 0.7));
+          smoothBands[i] = 0.22 + 0.18 * Math.abs(Math.sin(t + i * 0.72));
         }
-        curPeak = 0.36;
+        curPeak = 0.38;
         return smoothBands;
       }
       if (!analyser || !ctx || !engine.isPlaying()) {

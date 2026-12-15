@@ -58,5 +58,5 @@ The app will be used on a school or managed network. The filter blocks by domain
 
 === APPROVED DIRECT FALLBACK AMENDMENT ===
 - Default mode remains strictly single-origin (`directFallback: false`). Zero external requests are made unless the user explicitly enables "Direct Fallback" in Theme Studio.
-- When `directFallback` is explicitly enabled and `/api/*` Worker endpoints are unavailable (e.g., on GitHub Pages), `src/net/api.ts` may perform an opt-in iTunes JSONP lookup for search, album covers, and 30-second audio previews.
-- Audio resolution order: Local OPFS -> Cloudflare R2 (`/api/r2/*`) -> Worker `/api/stream` -> Opt-in Direct Fallback (only if enabled).
+- When `directFallback` is explicitly enabled and no Worker full-track audio source (R2 or SoundCloud) is available, `worker.js` returns a `youtubeId` and `src/audio/engine.ts` lazily loads the YouTube IFrame API (`youtube-nocookie.com`) to play the full-length track directly. `src/net/api.ts` may also use opt-in iTunes JSONP for search when `/api/search/` is unavailable.
+- Audio resolution order: Local OPFS -> Cloudflare R2 (`/api/r2/*`) -> Worker full-track SoundCloud (`/api/stream`) -> Opt-in Direct Fallback / Worker Bypass (full-length YouTube IFrame when enabled). No 30-second Deezer previews.
