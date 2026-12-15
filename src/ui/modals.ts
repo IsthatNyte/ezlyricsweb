@@ -1,14 +1,21 @@
 import type { ItunesSearchResult, SnapshotManifestEntry } from "../net/api";
 import type { LocalTrack } from "../store/library";
+import type { PlaylistTrackItem, SavedPlaylist } from "../store/playlists";
 import type { AppSettings } from "../store/settings";
 
 export interface ModalCallbacks {
   readonly onPlayLocal: (track: LocalTrack, index: number) => void;
+  readonly onPlayPlaylistTrack: (tracks: readonly PlaylistTrackItem[], index: number) => void;
   readonly onViewSnapshot: (entry: SnapshotManifestEntry) => void;
-  readonly onSearchTags: (query: string) => Promise<readonly ItunesSearchResult[]>;
+  readonly onSearchRemote: (query: string) => Promise<readonly ItunesSearchResult[]>;
+  readonly onPlaySearchResult: (result: ItunesSearchResult) => void;
   readonly onApplyTagFix: (result: ItunesSearchResult) => void;
-  readonly onPlayPreview: (result: ItunesSearchResult) => void;
   readonly onImportFolder: () => void;
+  readonly onImportPlaylistUrl: (url: string) => Promise<void>;
+  readonly onImportPlaylistFile: () => Promise<void>;
+  readonly onExportPlaylistJson: (playlist: SavedPlaylist) => void;
+  readonly onExportPlaylistM3u: (playlist: SavedPlaylist) => void;
+  readonly onExportAllPlaylists: () => void;
   readonly onSettingChange: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
 }
 
@@ -17,7 +24,11 @@ export interface ModalsManager {
   toggleSearch(): void;
   toggleStudio(): void;
   closeAll(): void;
-  renderLibrary(tracks: readonly LocalTrack[], snapshots: readonly SnapshotManifestEntry[]): void;
+  renderLibrary(
+    tracks: readonly LocalTrack[],
+    playlists: readonly SavedPlaylist[],
+    snapshots: readonly SnapshotManifestEntry[]
+  ): void;
   renderQuota(usageBytes: number, quotaBytes: number): void;
 }
 
@@ -39,13 +50,22 @@ export function createModalsManager(
   libModal.id = "libraryModal";
   libModal.innerHTML = `
     <div class="modal-header">
-      <span>Library &amp; Offline Snapshot</span>
+      <span id="libHeaderTitle">Library &amp; Playlists</span>
       <button class="modal-close" type="button" data-close="1">&#x2715;</button>
     </div>
     <div class="modal-tabs">
-      <button class="tab-btn active" type="button" data-tab="local">Local Folder</button>
-      <button class="tab-btn" type="button" data-tab="snapshot">Bundled Snapshot</button>
-      <button class="tab-btn" type="button" id="modalImportBtn">+ Import Folder</button>
+      <button class="tab-btn active" type="button" data-tab="playlists">Playlists</button>
+      <button class="tab-btn" type="button" data-tab="local">Local</button>
+      <button class="tab-btn" type="button" data-tab="snapshot">Snapshot</button>
+    </div>
+    <div class="modal-input-row" id="plImportBar">
+      <input id="plUrlInput" class="modal-input" type="text" placeholder="Spotify or YouTube playlist URL..." />
+      <button id="plImportUrlBtn" class="modal-action-btn" type="button">Import</button>
+    </div>
+    <div class="modal-tabs" id="plFileActions">
+      <button class="tab-btn" type="button" id="plImportFileBtn">Import JSON/M3U</button>
+      <button class="tab-btn" type="button" id="plExportAllBtn">Export All</button>
+      <button class="tab-btn" type="button" id="modalImportBtn">+ Audio Folder</button>
     </div>
     <div class="modal-list" id="libraryList"></div>
   `;
@@ -55,7 +75,7 @@ export function createModalsManager(
   searchModal.id = "searchModal";
   searchModal.innerHTML = `
     <div class="modal-header">
-      <span>Search Library &amp; Tag Fix</span>
+      <span>Search Songs &amp; Library</span>
       <button class="modal-close" type="button" data-close="1">&#x2715;</button>
     </div>
     <div class="modal-input-row">
@@ -84,7 +104,7 @@ export function createModalsManager(
       </label>
       <label class="studio-row">
         <span>Lyric Size (<span id="stSizeVal">${initialSettings.fontSizePx}</span>px)</span>
-        <input id="stSize" type="range" min="18" max="38" value="${initialSettings.fontSizePx}" />
+        <input id="stSize" type="range" min="18" max="54" value="${initialSettings.fontSizePx}" />
       </label>
       <label class="studio-row">
         <span>Accent Color</span>
@@ -105,8 +125,10 @@ export function createModalsManager(
   root.appendChild(searchModal);
   root.appendChild(studioModal);
 
-  let activeTab: "local" | "snapshot" = "local";
+  let activeTab: "playlists" | "local" | "snapshot" = "playlists";
+  let openPlaylist: SavedPlaylist | null = null;
   let cachedTracks: readonly LocalTrack[] = [];
+  let cachedPlaylists: readonly SavedPlaylist[] = [];
   let cachedSnapshots: readonly SnapshotManifestEntry[] = [];
   let blurState = initialSettings.blurFocus;
 
@@ -117,18 +139,99 @@ export function createModalsManager(
   }
 
   for (const panel of [libModal, searchModal, studioModal]) {
-    const closeBtn = panel.querySelector("[data-close]");
-    closeBtn?.addEventListener("click", closeAll);
+    panel.querySelector("[data-close]")?.addEventListener("click", closeAll);
   }
 
   function paintLibraryList(): void {
     const list = libModal.querySelector("#libraryList");
+    const hdr = libModal.querySelector("#libHeaderTitle");
+    const importBar = libModal.querySelector<HTMLElement>("#plImportBar");
+    const fileActions = libModal.querySelector<HTMLElement>("#plFileActions");
     if (!list) return;
+
+    if (importBar) importBar.style.display = activeTab === "playlists" && !openPlaylist ? "flex" : "none";
+    if (fileActions) fileActions.style.display = activeTab === "playlists" && !openPlaylist ? "flex" : "none";
     list.innerHTML = "";
+
+    if (activeTab === "playlists") {
+      if (openPlaylist) {
+        const pl = openPlaylist;
+        if (hdr) {
+          hdr.innerHTML = `<button type="button" class="row-pill" id="backToPlsBtn">&larr; Playlists</button> ${escapeHtml(pl.name)}`;
+          hdr.querySelector("#backToPlsBtn")?.addEventListener("click", () => {
+            openPlaylist = null;
+            paintLibraryList();
+          });
+        }
+        pl.tracks.forEach((tr, idx) => {
+          const row = document.createElement("button");
+          row.type = "button";
+          row.className = "modal-row";
+          row.innerHTML = `
+            <span class="row-index">${idx + 1}</span>
+            <span class="row-meta">
+              <span class="row-title">${escapeHtml(tr.title)}</span>
+              <span class="row-sub">${escapeHtml(tr.artist)}</span>
+            </span>
+            <span class="row-pill">Play</span>
+          `;
+          row.addEventListener("click", () => {
+            closeAll();
+            callbacks.onPlayPlaylistTrack(pl.tracks, idx);
+          });
+          list.appendChild(row);
+        });
+        return;
+      }
+
+      if (hdr) hdr.textContent = "Library & Playlists";
+      if (cachedPlaylists.length === 0) {
+        list.innerHTML =
+          '<div class="modal-empty">Paste a public Spotify or YouTube playlist link above, or import a JSON/M3U file.</div>';
+        return;
+      }
+
+      for (const pl of cachedPlaylists) {
+        const row = document.createElement("div");
+        row.className = "modal-row";
+        row.innerHTML = `
+          <span class="row-index">${pl.source === "spotify" ? "SP" : pl.source === "youtube" ? "YT" : "PL"}</span>
+          <span class="row-meta">
+            <span class="row-title">${escapeHtml(pl.name)}</span>
+            <span class="row-sub">${pl.tracks.length} tracks</span>
+          </span>
+          <button class="row-pill" type="button" data-act="play">Play</button>
+          <button class="row-pill" type="button" data-act="json">JSON</button>
+          <button class="row-pill" type="button" data-act="m3u">M3U</button>
+        `;
+        row.querySelector('[data-act="play"]')?.addEventListener("click", (e) => {
+          e.stopPropagation();
+          closeAll();
+          callbacks.onPlayPlaylistTrack(pl.tracks, 0);
+        });
+        row.querySelector('[data-act="json"]')?.addEventListener("click", (e) => {
+          e.stopPropagation();
+          callbacks.onExportPlaylistJson(pl);
+        });
+        row.querySelector('[data-act="m3u"]')?.addEventListener("click", (e) => {
+          e.stopPropagation();
+          callbacks.onExportPlaylistM3u(pl);
+        });
+        row.addEventListener("click", () => {
+          openPlaylist = pl;
+          paintLibraryList();
+        });
+        list.appendChild(row);
+      }
+      return;
+    }
+
+    if (hdr) hdr.textContent = activeTab === "local" ? "Local Audio Folder" : "Bundled Snapshot";
 
     if (activeTab === "local") {
       if (cachedTracks.length === 0) {
-        list.innerHTML = '<div class="modal-empty">No local audio imported yet. Click "+ Import Folder" to pick your music folder.</div>';
+        list.innerHTML =
+          '<div class="modal-empty">No local audio imported yet. Click the Folder icon in the top bar to load local songs.</div>';
         return;
       }
       cachedTracks.forEach((track, idx) => {
@@ -150,10 +253,6 @@ export function createModalsManager(
         list.appendChild(row);
       });
     } else {
-      if (cachedSnapshots.length === 0) {
-        list.innerHTML = '<div class="modal-empty">No bundled snapshot entries found.</div>';
-        return;
-      }
       cachedSnapshots.slice(0, 120).forEach((entry, idx) => {
         const row = document.createElement("button");
         row.type = "button";
@@ -164,7 +263,7 @@ export function createModalsManager(
             <span class="row-title">${escapeHtml(entry.title)}</span>
             <span class="row-sub">${escapeHtml(entry.artist)}</span>
           </span>
-          <span class="row-pill">Lyrics</span>
+          <span class="row-pill">Play</span>
         `;
         row.addEventListener("click", () => {
           closeAll();
@@ -177,14 +276,36 @@ export function createModalsManager(
 
   libModal.querySelectorAll<HTMLButtonElement>(".tab-btn[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const tab = btn.dataset.tab === "snapshot" ? "snapshot" : "local";
-      activeTab = tab;
+      const t = btn.dataset.tab;
+      activeTab = t === "local" ? "local" : t === "snapshot" ? "snapshot" : "playlists";
+      openPlaylist = null;
       libModal.querySelectorAll(".tab-btn[data-tab]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       paintLibraryList();
     });
   });
 
+  const plUrlInput = libModal.querySelector<HTMLInputElement>("#plUrlInput");
+  const plImportUrlBtn = libModal.querySelector<HTMLButtonElement>("#plImportUrlBtn");
+  const runUrlImport = async (): Promise<void> => {
+    const val = plUrlInput?.value.trim() ?? "";
+    if (!val) return;
+    if (plImportUrlBtn) plImportUrlBtn.textContent = "...";
+    await callbacks.onImportPlaylistUrl(val);
+    if (plUrlInput) plUrlInput.value = "";
+    if (plImportUrlBtn) plImportUrlBtn.textContent = "Import";
+  };
+  plImportUrlBtn?.addEventListener("click", () => void runUrlImport());
+  plUrlInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") void runUrlImport();
+  });
+
+  libModal.querySelector("#plImportFileBtn")?.addEventListener("click", () => {
+    void callbacks.onImportPlaylistFile();
+  });
+  libModal.querySelector("#plExportAllBtn")?.addEventListener("click", () => {
+    callbacks.onExportAllPlaylists();
+  });
   libModal.querySelector("#modalImportBtn")?.addEventListener("click", () => {
     callbacks.onImportFolder();
   });
@@ -199,18 +320,17 @@ export function createModalsManager(
     resEl.innerHTML = '<div class="modal-empty">Searching...</div>';
     const qLow = q.toLowerCase();
 
-    // Local matches first (works 100% offline)
     const localMatches = cachedTracks.filter(
       (t) => t.title.toLowerCase().includes(qLow) || t.artist.toLowerCase().includes(qLow)
     );
     const snapMatches = cachedSnapshots.filter(
       (s) => s.title.toLowerCase().includes(qLow) || s.artist.toLowerCase().includes(qLow)
     );
-    const remoteMatches = await callbacks.onSearchTags(q);
+    const remoteMatches = await callbacks.onSearchRemote(q);
 
     resEl.innerHTML = "";
 
-    for (const track of localMatches.slice(0, 8)) {
+    for (const track of localMatches.slice(0, 6)) {
       const idx = cachedTracks.indexOf(track);
       const row = document.createElement("button");
       row.type = "button";
@@ -230,6 +350,35 @@ export function createModalsManager(
       resEl.appendChild(row);
     }
 
+    for (const item of remoteMatches.slice(0, 8)) {
+      const row = document.createElement("div");
+      row.className = "modal-row";
+      row.innerHTML = `
+        <span class="row-index">W</span>
+        <span class="row-meta">
+          <span class="row-title">${escapeHtml(item.trackName)}</span>
+          <span class="row-sub">${escapeHtml(item.artistName)}</span>
+        </span>
+        <button class="row-pill" type="button" data-act="play">Play</button>
+        <button class="row-pill" type="button" data-act="tag">Tag</button>
+      `;
+      row.querySelector('[data-act="play"]')?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeAll();
+        callbacks.onPlaySearchResult(item);
+      });
+      row.querySelector('[data-act="tag"]')?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        callbacks.onApplyTagFix(item);
+        closeAll();
+      });
+      row.addEventListener("click", () => {
+        closeAll();
+        callbacks.onPlaySearchResult(item);
+      });
+      resEl.appendChild(row);
+    }
+
     for (const entry of snapMatches.slice(0, 6)) {
       const row = document.createElement("button");
       row.type = "button";
@@ -240,7 +389,7 @@ export function createModalsManager(
           <span class="row-title">${escapeHtml(entry.title)}</span>
           <span class="row-sub">${escapeHtml(entry.artist)} (Snapshot)</span>
         </span>
-        <span class="row-pill">Lyrics</span>
+        <span class="row-pill">Play</span>
       `;
       row.addEventListener("click", () => {
         closeAll();
@@ -249,37 +398,12 @@ export function createModalsManager(
       resEl.appendChild(row);
     }
 
-    for (const item of remoteMatches.slice(0, 6)) {
-      const row = document.createElement("div");
-      row.className = "modal-row";
-      row.innerHTML = `
-        <span class="row-index">iT</span>
-        <span class="row-meta">
-          <span class="row-title">${escapeHtml(item.trackName)}</span>
-          <span class="row-sub">${escapeHtml(item.artistName)}</span>
-        </span>
-        <button class="row-pill" type="button" data-act="tag">Fix Tag</button>
-        ${item.previewUrl ? '<button class="row-pill" type="button" data-act="preview">30s</button>' : ""}
-      `;
-      row.querySelector('[data-act="tag"]')?.addEventListener("click", () => {
-        callbacks.onApplyTagFix(item);
-        closeAll();
-      });
-      row.querySelector('[data-act="preview"]')?.addEventListener("click", () => {
-        callbacks.onPlayPreview(item);
-        closeAll();
-      });
-      resEl.appendChild(row);
-    }
-
     if (resEl.children.length === 0) {
-      resEl.innerHTML = '<div class="modal-empty">No matching local, snapshot, or tag results.</div>';
+      resEl.innerHTML = '<div class="modal-empty">No matching songs found.</div>';
     }
   }
 
-  searchModal.querySelector("#searchRunBtn")?.addEventListener("click", () => {
-    void runSearch();
-  });
+  searchModal.querySelector("#searchRunBtn")?.addEventListener("click", () => void runSearch());
   searchModal.querySelector<HTMLInputElement>("#searchInput")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") void runSearch();
   });
@@ -297,9 +421,7 @@ export function createModalsManager(
     callbacks.onSettingChange("fontSizePx", val);
   });
   const stAccent = studioModal.querySelector<HTMLInputElement>("#stAccent");
-  stAccent?.addEventListener("input", () => {
-    callbacks.onSettingChange("accentColor", stAccent.value);
-  });
+  stAccent?.addEventListener("input", () => callbacks.onSettingChange("accentColor", stAccent.value));
   const stBlurBtn = studioModal.querySelector<HTMLButtonElement>("#stBlurBtn");
   stBlurBtn?.addEventListener("click", () => {
     blurState = !blurState;
@@ -321,9 +443,7 @@ export function createModalsManager(
       closeAll();
       if (!wasOpen) {
         searchModal.classList.add("open");
-        window.setTimeout(() => {
-          searchModal.querySelector<HTMLInputElement>("#searchInput")?.focus();
-        }, 40);
+        window.setTimeout(() => searchModal.querySelector<HTMLInputElement>("#searchInput")?.focus(), 40);
       }
     },
     toggleStudio(): void {
@@ -332,8 +452,9 @@ export function createModalsManager(
       if (!wasOpen) studioModal.classList.add("open");
     },
     closeAll,
-    renderLibrary(tracks, snapshots): void {
+    renderLibrary(tracks, playlists, snapshots): void {
       cachedTracks = tracks;
+      cachedPlaylists = playlists;
       cachedSnapshots = snapshots;
       if (libModal.classList.contains("open")) paintLibraryList();
     },

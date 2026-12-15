@@ -1,8 +1,11 @@
 import { createAudioEngine } from "../audio";
 import { resolveLyrics } from "../lyrics/resolver";
 import {
+  buildWorkerCoverUrl,
   fetchSnapshotManifest,
+  fetchWorkerImportPlaylist,
   fetchWorkerItunesSearch,
+  fetchWorkerStream,
   type ItunesSearchResult,
   type SnapshotManifestEntry,
 } from "../net/api";
@@ -16,6 +19,16 @@ import {
   type LocalTrack,
 } from "../store/library";
 import { getStorageQuota } from "../store/opfs";
+import {
+  exportAllPlaylistsAsJson,
+  exportPlaylistAsJson,
+  exportPlaylistAsM3u,
+  importPlaylistFromFile,
+  loadSavedPlaylists,
+  upsertPlaylist,
+  type PlaylistTrackItem,
+  type SavedPlaylist,
+} from "../store/playlists";
 import { loadSettings, saveSetting, type AppSettings } from "../store/settings";
 import { createCoverPulse } from "./coverPulse";
 import { createGridEditor } from "./editMode";
@@ -103,11 +116,12 @@ export function initAppController(): void {
 
   let settings: AppSettings = loadSettings();
   let library: LocalTrack[] = [];
+  let savedPlaylists: SavedPlaylist[] = [];
   let snapshots: readonly SnapshotManifestEntry[] = [];
-  let recentTracks: LocalTrack[] = [];
+  let recentItems: PlaylistTrackItem[] = [];
+  let activeQueue: PlaylistTrackItem[] = [];
   let queueIndex = -1;
   let activeTrack: LocalTrack | null = null;
-  let activeSnapshot: SnapshotManifestEntry | null = null;
   let activeCoverUrl = "./icons/logo_white_pure.png";
   let currentCoverBlobUrl: string | null = null;
   let hasAudioLoaded = false;
@@ -118,7 +132,7 @@ export function initAppController(): void {
     if (!toastEl) return;
     toastEl.textContent = msg;
     toastEl.classList.add("show");
-    window.setTimeout(() => toastEl.classList.remove("show"), 2400);
+    window.setTimeout(() => toastEl.classList.remove("show"), 2600);
   }
 
   function setCoverArtwork(url: string | undefined): void {
@@ -127,12 +141,22 @@ export function initAppController(): void {
       activeCoverUrl = url;
       coverImg.src = url;
       coverImg.classList.remove("is-placeholder");
-      if (cdCaseDiscArt) cdCaseDiscArt.style.backgroundImage = `url("${url}")`;
-      if (ambientCover) {
-        ambientCover.style.backgroundImage = `url("${url}")`;
-        ambientCover.classList.add("has-art");
-      }
+      coverImg.onerror = () => {
+        activeCoverUrl = "./icons/logo_white_pure.png";
+        coverImg.src = "./icons/logo_white_pure.png";
+        coverImg.classList.add("is-placeholder");
+        if (cdCaseDiscArt) cdCaseDiscArt.style.backgroundImage = "none";
+        if (ambientCover) {
+          ambientCover.style.backgroundImage = "none";
+          ambientCover.classList.remove("has-art");
+        }
+      };
       coverImg.onload = () => {
+        if (cdCaseDiscArt) cdCaseDiscArt.style.backgroundImage = `url("${url}")`;
+        if (ambientCover) {
+          ambientCover.style.backgroundImage = `url("${url}")`;
+          ambientCover.classList.add("has-art");
+        }
         const dom = extractDominantColorFromImage(coverImg);
         if (dom) {
           document.documentElement.style.setProperty("--ui-accent", dom);
@@ -183,80 +207,24 @@ export function initAppController(): void {
     });
   }
 
-  async function handlePlayOrPrompt(): Promise<void> {
-    if (hasAudioLoaded) {
-      await audio.togglePlay().catch(() => {});
-      return;
-    }
-    if (library.length > 0) {
-      const first = library[0];
-      if (first) {
-        await playLocalTrack(first, 0);
-        return;
-      }
-    }
-    // Try 30s iTunes preview via worker when viewing a snapshot track; otherwise prompt local folder
-    if (activeSnapshot) {
-      const results = await fetchWorkerItunesSearch(`${activeSnapshot.title} ${activeSnapshot.artist}`);
-      const firstMatch = results.find((r) => r.previewUrl.length > 0);
-      if (firstMatch) {
-        if (firstMatch.artworkUrl) {
-          setCoverArtwork(firstMatch.artworkUrl.replace("100x100bb", "600x600bb"));
-        }
-        hasAudioLoaded = true;
-        await audio.loadSource(firstMatch.previewUrl, {
-          title: activeSnapshot.title,
-          artist: activeSnapshot.artist,
-        });
-        await audio.play().catch(() => {});
-        showToast("Playing 30s preview (import Folder for full audio)");
-        return;
-      }
-    }
-    showToast("Select a local music folder to play full songs offline");
-    void handleImportFolder();
+  function recordRecent(item: PlaylistTrackItem): void {
+    recentItems = [
+      item,
+      ...recentItems.filter(
+        (x) => !(x.title.toLowerCase() === item.title.toLowerCase() && x.artist.toLowerCase() === item.artist.toLowerCase())
+      ),
+    ].slice(0, 14);
+    if (recentPopup?.classList.contains("open")) renderRecentSongs();
   }
-
-  function playNext(): void {
-    if (library.length === 0) return;
-    let nextIdx: number;
-    if (settings.shuffle && library.length > 1) {
-      nextIdx = Math.floor(Math.random() * library.length);
-      if (nextIdx === queueIndex) nextIdx = (queueIndex + 1) % library.length;
-    } else {
-      nextIdx = (queueIndex + 1) % library.length;
-    }
-    const nextTrack = library[nextIdx];
-    if (nextTrack) void playLocalTrack(nextTrack, nextIdx);
-  }
-
-  function playPrev(): void {
-    if (audio.getTime() > 3) {
-      audio.seek(0);
-      return;
-    }
-    if (library.length === 0) return;
-    const prevIdx = (queueIndex - 1 + library.length) % library.length;
-    const prevTrack = library[prevIdx];
-    if (prevTrack) void playLocalTrack(prevTrack, prevIdx);
-  }
-
-  const popoutMini = createPopoutMiniplayer({
-    onTogglePlay: () => void handlePlayOrPrompt(),
-    onPrev: playPrev,
-    onNext: playNext,
-  });
-
-  applySettingsToDom();
 
   function renderRecentSongs(): void {
     if (!recentList) return;
     recentList.innerHTML = "";
-    if (recentTracks.length === 0) {
+    if (recentItems.length === 0) {
       recentList.innerHTML = '<div class="modal-empty">No recent tracks played yet.</div>';
       return;
     }
-    for (const t of recentTracks) {
+    for (const item of recentItems) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "modal-row";
@@ -269,12 +237,11 @@ export function initAppController(): void {
       `;
       const tEl = btn.querySelector(".row-title");
       const aEl = btn.querySelector(".row-sub");
-      if (tEl) tEl.textContent = t.title;
-      if (aEl) aEl.textContent = t.artist;
+      if (tEl) tEl.textContent = item.title;
+      if (aEl) aEl.textContent = item.artist;
       btn.addEventListener("click", () => {
         recentPopup?.classList.remove("open");
-        const idx = library.findIndex((x) => x.id === t.id);
-        void playLocalTrack(t, Math.max(0, idx));
+        void playAnyTrack(item);
       });
       recentList.appendChild(btn);
     }
@@ -283,11 +250,9 @@ export function initAppController(): void {
   async function playLocalTrack(track: LocalTrack, index: number): Promise<void> {
     const token = ++loadToken;
     activeTrack = track;
-    activeSnapshot = null;
+    activeQueue = library.map((t) => ({ title: t.title, artist: t.artist, duration: t.duration }));
     queueIndex = index;
-
-    recentTracks = [track, ...recentTracks.filter((x) => x.id !== track.id)].slice(0, 12);
-    if (recentPopup?.classList.contains("open")) renderRecentSongs();
+    recordRecent({ title: track.title, artist: track.artist, duration: track.duration });
 
     if (trackTitle) trackTitle.textContent = track.title;
     if (trackArtist) trackArtist.textContent = track.artist;
@@ -301,10 +266,8 @@ export function initAppController(): void {
     if (embeddedCover) {
       currentCoverBlobUrl = embeddedCover;
       setCoverArtwork(embeddedCover);
-    } else if (track.coverUrl) {
-      setCoverArtwork(track.coverUrl);
     } else {
-      setCoverArtwork(undefined);
+      setCoverArtwork(buildWorkerCoverUrl(track.artist, track.title));
     }
 
     const file = await getLocalAudioFile(track);
@@ -318,45 +281,123 @@ export function initAppController(): void {
         album: track.album,
         ...(embeddedCover ? { artworkUrl: embeddedCover } : {}),
       });
-      await audio.play().catch(() => {
-        showToast("Click Play to start audio");
-      });
+      await audio.play().catch(() => showToast("Click Play to start audio"));
     } else {
       hasAudioLoaded = false;
-      showToast("Local audio file missing from storage");
     }
 
     syncPopout();
 
     const localLrc = await getLocalLrcText(track);
     const doc = await resolveLyrics(track.artist, track.title, track.duration, localLrc, (upgraded) => {
-      if (token === loadToken) {
-        lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
-      }
+      if (token === loadToken) lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
     });
     if (token !== loadToken) return;
     lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
   }
 
-  async function viewSnapshotEntry(entry: SnapshotManifestEntry): Promise<void> {
+  async function playAnyTrack(item: PlaylistTrackItem): Promise<void> {
+    // Tier 1: Check local OPFS library first (100% offline!)
+    const localIdx = library.findIndex(
+      (t) =>
+        t.title.toLowerCase() === item.title.toLowerCase() &&
+        (item.artist.length === 0 || t.artist.toLowerCase().includes(item.artist.split(",")[0]?.toLowerCase() ?? ""))
+    );
+    if (localIdx >= 0) {
+      const localTrack = library[localIdx];
+      if (localTrack) {
+        await playLocalTrack(localTrack, localIdx);
+        return;
+      }
+    }
+
+    // Tier 2: Resolve third-party audio stream & cover strictly through Cloudflare Worker (/api/*)
     const token = ++loadToken;
     activeTrack = null;
-    activeSnapshot = entry;
-    hasAudioLoaded = false;
-    if (trackTitle) trackTitle.textContent = entry.title;
-    if (trackArtist) trackArtist.textContent = `${entry.artist} (Snapshot)`;
-    setCoverArtwork(undefined);
-    syncPopout();
+    recordRecent(item);
 
-    const doc = await resolveLyrics(entry.artist, entry.title, entry.duration, null, (upgraded) => {
-      if (token === loadToken) {
-        lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
-      }
-    });
+    if (trackTitle) trackTitle.textContent = item.title;
+    if (trackArtist) trackArtist.textContent = item.artist;
+    setCoverArtwork(buildWorkerCoverUrl(item.artist, item.title));
+    showToast(`Loading ${item.title}...`);
+
+    const [streamRes, lyricsDoc] = await Promise.all([
+      fetchWorkerStream(item.artist, item.title),
+      resolveLyrics(item.artist, item.title, item.duration, null, (upgraded) => {
+        if (token === loadToken) lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
+      }),
+    ]);
+
     if (token !== loadToken) return;
-    lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
+    lyricsRenderer.setLyrics(lyricsDoc.lines, (sec) => audio.seek(sec));
+
+    if (streamRes && streamRes.ok && streamRes.streamUrl) {
+      hasAudioLoaded = true;
+      if (streamRes.coverUrl) setCoverArtwork(streamRes.coverUrl);
+      await audio.loadSource(streamRes.streamUrl, {
+        title: item.title,
+        artist: item.artist,
+        artworkUrl: streamRes.coverUrl ?? buildWorkerCoverUrl(item.artist, item.title),
+      });
+      await audio.play().catch(() => showToast("Click Play to start audio"));
+      syncPopout();
+    } else {
+      hasAudioLoaded = false;
+      syncPopout();
+      showToast("Worker /api/stream unavailable here (deploy to Cloudflare Pages or load local Folder)");
+    }
   }
 
+  function playNext(): void {
+    if (activeQueue.length === 0) return;
+    let nextIdx: number;
+    if (settings.shuffle && activeQueue.length > 1) {
+      nextIdx = Math.floor(Math.random() * activeQueue.length);
+      if (nextIdx === queueIndex) nextIdx = (queueIndex + 1) % activeQueue.length;
+    } else {
+      nextIdx = (queueIndex + 1) % activeQueue.length;
+    }
+    queueIndex = nextIdx;
+    const nextItem = activeQueue[nextIdx];
+    if (nextItem) void playAnyTrack(nextItem);
+  }
+
+  function playPrev(): void {
+    if (audio.getTime() > 3) {
+      audio.seek(0);
+      return;
+    }
+    if (activeQueue.length === 0) return;
+    queueIndex = (queueIndex - 1 + activeQueue.length) % activeQueue.length;
+    const prevItem = activeQueue[queueIndex];
+    if (prevItem) void playAnyTrack(prevItem);
+  }
+
+  async function handlePlayOrPrompt(): Promise<void> {
+    if (hasAudioLoaded) {
+      await audio.togglePlay().catch(() => {});
+      return;
+    }
+    const curItem = activeQueue[queueIndex];
+    if (curItem) {
+      await playAnyTrack(curItem);
+      return;
+    }
+    if (library.length > 0) {
+      const first = library[0];
+      if (first) await playLocalTrack(first, 0);
+      return;
+    }
+    showToast("Click Folder to load local songs, or deploy to Cloudflare Pages for Worker streaming");
+  }
+
+  const popoutMini = createPopoutMiniplayer({
+    onTogglePlay: () => void handlePlayOrPrompt(),
+    onPrev: playPrev,
+    onNext: playNext,
+  });
+
+  applySettingsToDom();
   audio.setMediaHandlers({ onNext: playNext, onPrev: playPrev });
 
   audio.onStateChange((st) => {
@@ -377,10 +418,8 @@ export function initAppController(): void {
   async function handleImportFolder(): Promise<void> {
     showToast("Choose a local folder with MP3, M4A, WAV, or FLAC files...");
     try {
-      library = await importLocalMusicFolder((done, total) => {
-        showToast(`Imported ${done}/${total} tracks`);
-      });
-      modals.renderLibrary(library, snapshots);
+      library = await importLocalMusicFolder((done, total) => showToast(`Imported ${done}/${total} tracks`));
+      modals.renderLibrary(library, savedPlaylists, snapshots);
       const q = await getStorageQuota();
       modals.renderQuota(q.usageBytes, q.quotaBytes);
       showToast(`Library ready: ${library.length} tracks`);
@@ -394,13 +433,34 @@ export function initAppController(): void {
   }
 
   const modals = createModalsManager(appEl, settings, {
-    onPlayLocal: (track, idx) => {
-      void playLocalTrack(track, idx);
+    onPlayLocal: (track, idx) => void playLocalTrack(track, idx),
+    onPlayPlaylistTrack: (tracks, idx) => {
+      activeQueue = [...tracks];
+      queueIndex = idx;
+      const item = activeQueue[idx];
+      if (item) void playAnyTrack(item);
     },
     onViewSnapshot: (entry) => {
-      void viewSnapshotEntry(entry);
+      const item: PlaylistTrackItem = {
+        title: entry.title,
+        artist: entry.artist,
+        duration: entry.duration,
+      };
+      activeQueue = snapshots.map((s) => ({ title: s.title, artist: s.artist, duration: s.duration }));
+      queueIndex = snapshots.findIndex((s) => s.hash === entry.hash);
+      void playAnyTrack(item);
     },
-    onSearchTags: (query) => fetchWorkerItunesSearch(query),
+    onSearchRemote: (query) => fetchWorkerItunesSearch(query),
+    onPlaySearchResult: (item: ItunesSearchResult) => {
+      const tr: PlaylistTrackItem = {
+        title: item.trackName,
+        artist: item.artistName,
+        duration: item.durationSec,
+      };
+      activeQueue = [tr];
+      queueIndex = 0;
+      void playAnyTrack(tr);
+    },
     onApplyTagFix: (item: ItunesSearchResult) => {
       if (!activeTrack) {
         showToast("Play a local track first to apply tag fix");
@@ -413,7 +473,7 @@ export function initAppController(): void {
         album: item.collectionName,
       }).then((updated) => {
         library = updated;
-        modals.renderLibrary(library, snapshots);
+        modals.renderLibrary(library, savedPlaylists, snapshots);
         const refreshed = library.find((t) => t.id === targetId);
         if (refreshed) {
           activeTrack = refreshed;
@@ -426,21 +486,50 @@ export function initAppController(): void {
         showToast("Track tags updated");
       });
     },
-    onPlayPreview: (item: ItunesSearchResult) => {
-      if (!item.previewUrl) return;
-      hasAudioLoaded = true;
-      if (trackTitle) trackTitle.textContent = item.trackName;
-      if (trackArtist) trackArtist.textContent = `${item.artistName} (30s Preview)`;
-      void audio
-        .loadSource(item.previewUrl, { title: item.trackName, artist: item.artistName })
-        .then(() => audio.play())
-        .catch(() => showToast("Preview unavailable offline"));
-      void resolveLyrics(item.artistName, item.trackName, item.durationSec, null).then((doc) => {
-        lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
-      });
+    onImportFolder: () => void handleImportFolder(),
+    onImportPlaylistUrl: async (url: string) => {
+      const res = await fetchWorkerImportPlaylist(url);
+      if (res.ok && res.id && res.name && res.tracks && res.tracks.length > 0) {
+        const pl: SavedPlaylist = {
+          id: res.id,
+          name: res.name,
+          source: res.source ?? "spotify",
+          tracks: res.tracks,
+        };
+        savedPlaylists = await upsertPlaylist(pl);
+        modals.renderLibrary(library, savedPlaylists, snapshots);
+        showToast(`Imported "${pl.name}" (${pl.tracks.length} tracks)`);
+      } else {
+        showToast(res.error ?? "Playlist import failed");
+      }
     },
-    onImportFolder: () => {
-      void handleImportFolder();
+    onImportPlaylistFile: async () => {
+      const imported = await importPlaylistFromFile();
+      if (imported.length === 0) {
+        showToast("No valid tracks in selected file");
+        return;
+      }
+      for (const pl of imported) {
+        savedPlaylists = await upsertPlaylist(pl);
+      }
+      modals.renderLibrary(library, savedPlaylists, snapshots);
+      showToast(`Imported ${imported.length} playlist(s)`);
+    },
+    onExportPlaylistJson: (pl) => {
+      exportPlaylistAsJson(pl);
+      showToast(`Exported "${pl.name}.json"`);
+    },
+    onExportPlaylistM3u: (pl) => {
+      exportPlaylistAsM3u(pl);
+      showToast(`Exported "${pl.name}.m3u"`);
+    },
+    onExportAllPlaylists: () => {
+      if (savedPlaylists.length === 0) {
+        showToast("No playlists to export yet");
+        return;
+      }
+      exportAllPlaylistsAsJson(savedPlaylists);
+      showToast("Exported all playlists as JSON");
     },
     onSettingChange: (key, value) => {
       settings = { ...settings, [key]: value };
@@ -449,10 +538,8 @@ export function initAppController(): void {
     },
   });
 
-  // 5-Button Secret Bar Wiring (matches Screenshot 1 & 2)
-  document.getElementById("logoSecretBtn")?.addEventListener("click", () => {
-    secretBar?.classList.toggle("open");
-  });
+  // 5-Button Secret Bar Wiring
+  document.getElementById("logoSecretBtn")?.addEventListener("click", () => secretBar?.classList.toggle("open"));
 
   const secretEditBtn = document.getElementById("secretEditBtn");
   const secretRemoveBtn = document.getElementById("secretRemoveBtn");
@@ -463,26 +550,20 @@ export function initAppController(): void {
     secretEditBtn.classList.toggle("active", active);
     secretRemoveBtn?.classList.remove("active");
   });
-
   secretAddBtn?.addEventListener("click", (e) => {
     e.stopPropagation();
     gridEditor.toggleAddDropdown(secretAddBtn);
   });
-
   secretRemoveBtn?.addEventListener("click", () => {
     const active = gridEditor.toggleRemoveMode();
     secretRemoveBtn.classList.toggle("active", active);
     secretEditBtn?.classList.remove("active");
   });
-
   document.getElementById("secretRecentBtn")?.addEventListener("click", () => {
     renderRecentSongs();
     recentPopup?.classList.toggle("open");
   });
-  document.getElementById("closeRecentBtn")?.addEventListener("click", () => {
-    recentPopup?.classList.remove("open");
-  });
-
+  document.getElementById("closeRecentBtn")?.addEventListener("click", () => recentPopup?.classList.remove("open"));
   document.getElementById("secretStudioBtn")?.addEventListener("click", () => {
     modals.toggleStudio();
     void getStorageQuota().then((q) => modals.renderQuota(q.usageBytes, q.quotaBytes));
@@ -505,19 +586,14 @@ export function initAppController(): void {
         settings.accentColor,
     });
   };
-
   document.getElementById("btnPopoutTop")?.addEventListener("click", openPopout);
   document.getElementById("extraPopoutBtn")?.addEventListener("click", openPopout);
-
   document.getElementById("btnFullscreen")?.addEventListener("click", () => {
-    if (!document.fullscreenElement) {
-      void document.documentElement.requestFullscreen().catch(() => {});
-    } else {
-      void document.exitFullscreen().catch(() => {});
-    }
+    if (!document.fullscreenElement) void document.documentElement.requestFullscreen().catch(() => {});
+    else void document.exitFullscreen().catch(() => {});
   });
 
-  // Controls Carousel Switching (Page 1 <-> Page 2)
+  // Controls Carousel
   let showingExtras = false;
   const toggleCarouselPage = (): void => {
     showingExtras = !showingExtras;
@@ -528,19 +604,17 @@ export function initAppController(): void {
   document.getElementById("carouselPrev")?.addEventListener("click", toggleCarouselPage);
   document.getElementById("carouselNext")?.addEventListener("click", toggleCarouselPage);
 
-  // Page 2 Extra Controls Wiring
+  // Page 2 Extra Controls
   document.getElementById("extraBlurBtn")?.addEventListener("click", () => {
     settings = { ...settings, blurFocus: !settings.blurFocus };
     saveSetting("blurFocus", settings.blurFocus);
     applySettingsToDom();
     showToast(settings.blurFocus ? "Depth Blur ON" : "Depth Blur OFF");
   });
-
   document.getElementById("extraAlignBtn")?.addEventListener("click", () => {
     const centered = lyricsColumn?.classList.toggle("lyrics-centered") ?? true;
     showToast(centered ? "Centered Lyrics" : "Left-Aligned Lyrics");
   });
-
   const coverStyles: readonly string[] = ["var-cdcase", "var-default", "var-disc"];
   let coverStyleIdx = 0;
   document.getElementById("extraCoverBtn")?.addEventListener("click", () => {
@@ -556,7 +630,6 @@ export function initAppController(): void {
           : "Clean Square Cover"
     );
   });
-
   const extraNormBtn = document.getElementById("extraNormBtn");
   extraNormBtn?.addEventListener("click", () => {
     normEnabled = !normEnabled;
@@ -564,7 +637,6 @@ export function initAppController(): void {
     extraNormBtn.classList.toggle("active", normEnabled);
     showToast(normEnabled ? "Audio Normalization ON" : "Audio Normalization OFF");
   });
-
   document.getElementById("extraShareBtn")?.addEventListener("click", () => {
     const activeLine = lyricsScroller.querySelector(".lyric-line.active")?.textContent?.trim() ?? "";
     const text = activeLine
@@ -593,11 +665,8 @@ export function initAppController(): void {
 
   document.addEventListener("click", (e) => {
     const target = e.target as HTMLElement | null;
-    if (target && !target.closest(".add-part-dropdown, #secretAddBtn")) {
-      gridEditor.closeDropdown();
-    }
+    if (target && !target.closest(".add-part-dropdown, #secretAddBtn")) gridEditor.closeDropdown();
   });
-
   window.addEventListener("resize", () => visualizer.resize());
 
   document.addEventListener("keydown", (e) => {
@@ -626,24 +695,38 @@ export function initAppController(): void {
     }
   });
 
-  // Boot offline library + bundled snapshot manifest immediately
-  void Promise.all([loadLibraryIndex(), fetchSnapshotManifest(), getStorageQuota()]).then(
-    ([lib, snap, quota]) => {
-      library = lib;
-      snapshots = snap;
-      modals.renderLibrary(library, snapshots);
-      modals.renderQuota(quota.usageBytes, quota.quotaBytes);
-      if (library.length > 0) {
-        const first = library[0];
-        if (first) void playLocalTrack(first, 0);
-      } else if (snapshots.length > 0) {
-        const firstSnap = snapshots[0];
-        if (firstSnap) void viewSnapshotEntry(firstSnap);
+  // Boot offline library, saved playlists, and bundled snapshot manifest
+  void Promise.all([
+    loadLibraryIndex(),
+    loadSavedPlaylists(),
+    fetchSnapshotManifest(),
+    getStorageQuota(),
+  ]).then(([lib, pls, snap, quota]) => {
+    library = lib;
+    savedPlaylists = pls;
+    snapshots = snap;
+    modals.renderLibrary(library, savedPlaylists, snapshots);
+    modals.renderQuota(quota.usageBytes, quota.quotaBytes);
+
+    if (library.length > 0) {
+      const first = library[0];
+      if (first) void playLocalTrack(first, 0);
+    } else if (snapshots.length > 0) {
+      const firstSnap = snapshots[0];
+      if (firstSnap) {
+        activeQueue = snapshots.map((s) => ({ title: s.title, artist: s.artist, duration: s.duration }));
+        queueIndex = 0;
+        if (trackTitle) trackTitle.textContent = firstSnap.title;
+        if (trackArtist) trackArtist.textContent = firstSnap.artist;
+        setCoverArtwork(buildWorkerCoverUrl(firstSnap.artist, firstSnap.title));
+        void resolveLyrics(firstSnap.artist, firstSnap.title, firstSnap.duration, null).then((doc) => {
+          lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
+        });
       }
     }
-  );
+  });
 
-  // 60fps main animation loop (pauses cleanly when tab hidden)
+  // 60fps main animation loop
   let lastSec = -1;
   function frame(): void {
     if (document.hidden) {

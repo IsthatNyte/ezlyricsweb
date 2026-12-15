@@ -34,6 +34,65 @@ export interface ItunesSearchResult {
   readonly previewUrl: string;
 }
 
+export interface WorkerStreamResponse {
+  readonly ok: boolean;
+  readonly streamUrl?: string;
+  readonly coverUrl?: string;
+  readonly duration?: number;
+  readonly source?: string;
+  readonly error?: string;
+}
+
+export interface WorkerPlaylistImportResponse {
+  readonly ok: boolean;
+  readonly id?: string;
+  readonly name?: string;
+  readonly source?: "spotify" | "youtube";
+  readonly tracks?: readonly {
+    readonly title: string;
+    readonly artist: string;
+    readonly duration: number;
+  }[];
+  readonly error?: string;
+}
+
+export function buildWorkerCoverUrl(artist: string, title: string): string {
+  const params = new URLSearchParams({ artist, title });
+  return `/api/cover?${params.toString()}`;
+}
+
+export async function fetchWorkerStream(
+  artist: string,
+  title: string
+): Promise<WorkerStreamResponse | null> {
+  try {
+    const params = new URLSearchParams({ artist, title });
+    const res = await fetch(`/api/stream?${params.toString()}`);
+    if (!res.ok) return null;
+    return (await res.json()) as WorkerStreamResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchWorkerImportPlaylist(
+  playlistUrl: string
+): Promise<WorkerPlaylistImportResponse> {
+  const trimmed = playlistUrl.trim();
+  const isYoutube = trimmed.includes("list=");
+  const endpoint = isYoutube ? "/api/import/youtube" : "/api/import/spotify";
+  try {
+    const params = new URLSearchParams({ url: trimmed });
+    const res = await fetch(`${endpoint}?${params.toString()}`);
+    if (!res.ok) {
+      return { ok: false, error: "Worker unavailable (deploy to Cloudflare Pages for URL import)" };
+    }
+    return (await res.json()) as WorkerPlaylistImportResponse;
+  } catch {
+    return { ok: false, error: "Network or Worker unavailable" };
+  }
+}
+
 export async function fetchBundledSnapshot(hash: string): Promise<SnapshotRecord | null> {
   try {
     const res = await fetch(`./lyrics/${encodeURIComponent(hash)}.json`);

@@ -29,8 +29,9 @@ The app will be used on a school or managed network. The filter blocks by domain
 - Networking: `src/net/api.ts` is the only module allowed to call `fetch()`. Relative `/api/*` paths only.
 - Storage: `src/store/opfs.ts` wrapper. `localStorage` is for settings strings only.
 - Revised source resolution order: `local file -> bundled snapshot -> worker lrclib -> worker spicylyrics -> plain text`. A tier that fails silently downgrades; it never surfaces an error. If `spicylyrics.org` is available via worker, seamlessly upgrade/swap to its richer synced timings normalized into the unified internal lyric model.
-- No audio hosting. Music is strictly bring-your-own via folder picker (File System Access API + fallback) persisted to OPFS. Stream with Range/Blob slicing; never decode a whole file into an `AudioBuffer`.
-- iTunes search upstream is used only for fixing bad tags on local files and optional 30-second previews when a local file is missing.
+- Audio playback resolution order (amended by user approval): `local OPFS file (Tier 1, offline) -> worker /api/stream (Tier 2, proxied through /api/media on the app's own origin with Range streaming)`. The browser NEVER contacts third-party audio, cover, or playlist domains directly; every external request goes through `worker.js`.
+- Playlist import & export: supports local `.json` and `.m3u` import/export 100% offline, plus public Spotify and YouTube playlist URL import exclusively via `worker.js` (`/api/import/spotify`, `/api/import/youtube`).
+- Album covers: local embedded ID3v2 cover in OPFS (Tier 1, offline) -> worker `/api/cover` same-origin image proxy (Tier 2).
 
 ### Hard Rules
 - No absolute third-party URLs anywhere in `src/`. Grep before every commit.
@@ -43,7 +44,7 @@ The app will be used on a school or managed network. The filter blocks by domain
 - No hardcoded origin; all asset paths relative so the build runs on any domain.
 
 ### Required Components
-- `worker.js`: allowlist proxy on the app's own origin; routes `/api/*` only, falls through to `env.ASSETS.fetch`; approved upstreams: `lrclib.net/api` (primary lyrics), `itunes.apple.com` (tag fix / 30s preview), `api.spicylyrics.org` (runtime-only synced lyrics fallback/upgrade, cached aggressively, non-fatal on failure); forwards `Range` headers and streams body without buffering; sets descriptive `User-Agent` and `Accept: application/json`; edge cache `cf: { cacheTtl: 86400, cacheEverything: true }` and `Cache-Control: public, max-age=86400`; `access-control-allow-origin: *`; returns 404 on unknown upstreams.
+- `worker.js`: allowlist proxy on the app's own origin; routes `/api/*` only, falls through to `env.ASSETS.fetch`; approved upstreams: `lrclib.net/api` (primary lyrics), `itunes.apple.com` (search/covers/previews), `api.spicylyrics.org` (runtime-only synced lyrics fallback/upgrade), `api.deezer.com` (cover fallback), `open.spotify.com/embed/playlist/*` (public Spotify playlist import), `www.youtube.com/playlist` (public YouTube playlist import), Piped/Invidious audio resolution, and allowlisted media CDN streaming via `/api/media` with `Range` pass-through; sets descriptive `User-Agent`; edge cache `cf: { cacheTtl: 86400, cacheEverything: true }` and `Cache-Control: public, max-age=86400`; `access-control-allow-origin: *`; returns 404/403 on unknown upstreams or hosts.
 - `scripts/snapshot-lyrics.mjs`: deterministic build-time prebuild script reading `data/tracks.json`, querying `lrclib.net/api/get` ONLY (never `spicylyrics.org` at build time) with 250ms delay and real User-Agent, writing `public/lyrics/<sha1(artist+title)>.json` plus manifest; exhaustive: treat a missing snapshot entry as a build failure.
 - `public/sw.js`: precaches shell, JS, CSS, and full lyrics snapshot on install (never blocks install on failed precache); CacheFirst for `/api/*` and lyrics; CacheFirst with Range support for audio; versioned cache name deleting stale caches on activate.
 
