@@ -67,6 +67,22 @@ export function createAudioEngine(): AudioEngine {
     freqData = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
   }
 
+  function unlockAudioOnGesture(): void {
+    try {
+      ensureGraph();
+      if (ctx && ctx.state === "suspended") {
+        void ctx.resume();
+      }
+    } catch {
+      // Ignore until next user gesture
+    }
+  }
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("pointerdown", unlockAudioOnGesture, { passive: true });
+    window.addEventListener("keydown", unlockAudioOnGesture, { passive: true });
+  }
+
   function updateMediaSession(meta?: AudioTrackMeta): void {
     if (!("mediaSession" in navigator) || !meta) return;
     const artwork: MediaImage[] = meta.artworkUrl
@@ -81,6 +97,8 @@ export function createAudioEngine(): AudioEngine {
   }
 
   audio.addEventListener("play", emitState);
+  audio.addEventListener("playing", emitState);
+  audio.addEventListener("canplay", emitState);
   audio.addEventListener("pause", emitState);
   audio.addEventListener("loadedmetadata", emitState);
   audio.addEventListener("durationchange", emitState);
@@ -126,9 +144,12 @@ export function createAudioEngine(): AudioEngine {
     async play(): Promise<void> {
       ensureGraph();
       if (ctx && ctx.state === "suspended") {
-        await ctx.resume();
+        await ctx.resume().catch(() => {});
       }
       await audio.play();
+      if (ctx && ctx.state === "suspended") {
+        await ctx.resume().catch(() => {});
+      }
       emitState();
     },
 

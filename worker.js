@@ -329,7 +329,7 @@ async function handleStreamResolve(url) {
             source: "deezer",
           },
           200,
-          86400
+          300
         );
       }
     }
@@ -362,7 +362,7 @@ async function handleStreamResolve(url) {
             source: "preview",
           },
           200,
-          86400
+          300
         );
       }
     }

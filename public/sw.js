@@ -1,4 +1,4 @@
-const CACHE_VERSION = "ezlyrics-v4";
+const CACHE_VERSION = "ezlyrics-v5";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -109,6 +109,24 @@ self.addEventListener("fetch", (event) => {
           return respondWithRange(request, cached);
         }
         return fetch(request);
+      })()
+    );
+    return;
+  }
+
+  // NetworkFirst for /api/stream so signed audio URLs never expire from cache
+  if (url.pathname === "/api/stream") {
+    event.respondWith(
+      (async () => {
+        try {
+          const networkRes = await fetch(request);
+          return networkRes;
+        } catch {
+          return new Response(JSON.stringify({ ok: false, offline: true }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
       })()
     );
     return;
