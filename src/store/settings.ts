@@ -6,6 +6,7 @@ export interface AppSettings {
   readonly loop: boolean;
   readonly shuffle: boolean;
   readonly volume: number;
+  readonly directFallback: boolean;
 }
 
 const KEY_PREFIX = "ezlyrics_";
@@ -18,6 +19,7 @@ const DEFAULTS: AppSettings = {
   loop: false,
   shuffle: false,
   volume: 1,
+  directFallback: false,
 };
 
 function readStr(key: string): string | null {
@@ -47,8 +49,9 @@ export function loadSettings(): AppSettings {
   const shuffle = readStr("shuffle") === "1";
   const volRaw = Number(readStr("volume"));
   const volume = Number.isFinite(volRaw) && volRaw >= 0 && volRaw <= 1 ? volRaw : DEFAULTS.volume;
+  const directFallback = readStr("directFallback") === "1";
 
-  return { fontFamily, fontSizePx, blurFocus, accentColor, loop, shuffle, volume };
+  return { fontFamily, fontSizePx, blurFocus, accentColor, loop, shuffle, volume, directFallback };
 }
 
 export function saveSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K]): void {

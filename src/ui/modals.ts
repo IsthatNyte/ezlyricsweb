@@ -119,6 +119,10 @@ export function createModalsManager(
         <button id="stBlurBtn" class="modal-action-btn" type="button">${initialSettings.blurFocus ? "ON" : "OFF"}</button>
       </div>
       <div class="studio-row">
+        <span>Direct Fallback (Bypass Worker)</span>
+        <button id="stDirectBtn" class="modal-action-btn" type="button">${initialSettings.directFallback ? "ON" : "OFF"}</button>
+      </div>
+      <div class="studio-row">
         <span>Offline Storage (OPFS)</span>
         <span id="stQuotaText" class="muted-label">Calculating...</span>
       </div>
@@ -137,6 +141,7 @@ export function createModalsManager(
   let cachedPlaylists: readonly SavedPlaylist[] = [];
   let cachedSnapshots: readonly SnapshotManifestEntry[] = [];
   let blurState = initialSettings.blurFocus;
+  let directState = initialSettings.directFallback;
 
   function closeAll(): void {
     libModal.classList.remove("open");
@@ -471,6 +476,12 @@ export function createModalsManager(
     blurState = !blurState;
     stBlurBtn.textContent = blurState ? "ON" : "OFF";
     callbacks.onSettingChange("blurFocus", blurState);
+  });
+  const stDirectBtn = studioModal.querySelector<HTMLButtonElement>("#stDirectBtn");
+  stDirectBtn?.addEventListener("click", () => {
+    directState = !directState;
+    stDirectBtn.textContent = directState ? "ON" : "OFF";
+    callbacks.onSettingChange("directFallback", directState);
   });
 
   return {

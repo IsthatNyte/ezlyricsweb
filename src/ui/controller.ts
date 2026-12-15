@@ -373,7 +373,7 @@ export function initAppController(): void {
     showToast(`Loading ${item.title}...`);
 
     const [streamRes, lyricsDoc] = await Promise.all([
-      fetchWorkerStream(item.artist, item.title),
+      fetchWorkerStream(item.artist, item.title, settings.directFallback),
       resolveLyrics(item.artist, item.title, item.duration, null, (upgraded) => {
         if (token === loadToken) lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
       }),
@@ -395,7 +395,11 @@ export function initAppController(): void {
     } else {
       hasAudioLoaded = false;
       syncPopout();
-      showToast("Worker /api/stream unavailable here (deploy to Cloudflare Pages or load local Folder)");
+      showToast(
+        settings.directFallback
+          ? "No audio found for this track (load local Folder or R2)"
+          : "Worker unavailable (enable Direct Fallback in Theme Studio or load local Folder)"
+      );
     }
   }
 
@@ -502,7 +506,7 @@ export function initAppController(): void {
       queueIndex = snapshots.findIndex((s) => s.hash === entry.hash);
       void playAnyTrack(item);
     },
-    onSearchRemote: (query) => fetchWorkerItunesSearch(query),
+    onSearchRemote: (query) => fetchWorkerItunesSearch(query, settings.directFallback),
     onPlaySearchResult: (item: ItunesSearchResult) => {
       const tr: PlaylistTrackItem = {
         title: item.trackName,

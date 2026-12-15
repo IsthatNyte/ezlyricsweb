@@ -93,18 +93,98 @@ export async function fetchR2Library(): Promise<R2LibraryResponse> {
   }
 }
 
+// Opt-in direct iTunes JSONP fallback (ONLY invoked when user explicitly enables Direct Fallback in Theme Studio)
+function directItunesJsonp(term: string, limit: number): Promise<readonly Record<string, unknown>[]> {
+  return new Promise((resolve) => {
+    if (typeof document === "undefined" || typeof window === "undefined") {
+      resolve([]);
+      return;
+    }
+    const cbName = `__ezItunesCb_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    const win = window as unknown as Record<string, unknown>;
+    let settled = false;
+    const script = document.createElement("script");
+
+    const cleanup = (): void => {
+      delete win[cbName];
+      script.remove();
+    };
+
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve([]);
+    }, 5000);
+
+    win[cbName] = (payload: unknown): void => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cleanup();
+      if (typeof payload === "object" && payload !== null && "results" in payload) {
+        const list = (payload as { readonly results?: unknown }).results;
+        if (Array.isArray(list)) {
+          resolve(list.filter((x): x is Record<string, unknown> => typeof x === "object" && x !== null));
+          return;
+        }
+      }
+      resolve([]);
+    };
+
+    const params = new URLSearchParams({
+      term,
+      entity: "song",
+      limit: String(limit),
+      callback: cbName,
+    });
+    script.src = `https://itunes.apple.com/search?${params.toString()}`;
+    script.async = true;
+    script.onerror = (): void => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      cleanup();
+      resolve([]);
+    };
+    document.head.appendChild(script);
+  });
+}
+
 export async function fetchWorkerStream(
   artist: string,
-  title: string
+  title: string,
+  allowDirectFallback = false
 ): Promise<WorkerStreamResponse | null> {
   try {
     const params = new URLSearchParams({ artist, title });
     const res = await fetch(`/api/stream?${params.toString()}`);
-    if (!res.ok) return null;
-    return (await res.json()) as WorkerStreamResponse;
+    if (res.ok) {
+      const data = (await res.json()) as WorkerStreamResponse;
+      if (data.ok && data.streamUrl) return data;
+    }
   } catch {
-    return null;
+    // Fall through to optional direct fallback
   }
+
+  if (allowDirectFallback) {
+    const q = `${title} ${artist.split(",")[0] ?? ""}`.trim();
+    const list = await directItunesJsonp(q, 3);
+    const hit = list.find((r) => typeof r.previewUrl === "string" && r.previewUrl.length > 0);
+    if (hit && typeof hit.previewUrl === "string") {
+      const rawArt = typeof hit.artworkUrl100 === "string" ? hit.artworkUrl100 : "";
+      const coverUrl = rawArt ? rawArt.replace("100x100bb", "600x600bb") : undefined;
+      return {
+        ok: true,
+        streamUrl: hit.previewUrl,
+        ...(coverUrl ? { coverUrl } : {}),
+        duration: 30,
+        source: "direct-itunes",
+      };
+    }
+  }
+
+  return null;
 }
 
 export async function fetchWorkerImportPlaylist(
@@ -211,7 +291,35 @@ export async function fetchWorkerSpicyLyricsById(trackId: string): Promise<unkno
   }
 }
 
-export async function fetchWorkerItunesSearch(query: string): Promise<readonly ItunesSearchResult[]> {
+function parseItunesItems(list: readonly unknown[]): ItunesSearchResult[] {
+  const out: ItunesSearchResult[] = [];
+  for (const item of list) {
+    if (typeof item !== "object" || item === null) continue;
+    const rec = item as Record<string, unknown>;
+    const trackName = typeof rec.trackName === "string" ? rec.trackName.trim() : "";
+    const artistName = typeof rec.artistName === "string" ? rec.artistName.trim() : "";
+    if (!trackName || !artistName) continue;
+    const collectionName = typeof rec.collectionName === "string" ? rec.collectionName : "";
+    const millis = typeof rec.trackTimeMillis === "number" ? rec.trackTimeMillis : 0;
+    const rawArt = typeof rec.artworkUrl100 === "string" ? rec.artworkUrl100 : "";
+    const art = rawArt.startsWith("http") ? rawArt.replace("100x100bb", "600x600bb") : rawArt;
+    const previewUrl = typeof rec.previewUrl === "string" ? rec.previewUrl : "";
+    out.push({
+      trackName,
+      artistName,
+      collectionName,
+      durationSec: millis > 0 ? Math.round(millis / 1000) : 0,
+      artworkUrl: art,
+      previewUrl,
+    });
+  }
+  return out;
+}
+
+export async function fetchWorkerItunesSearch(
+  query: string,
+  allowDirectFallback = false
+): Promise<readonly ItunesSearchResult[]> {
   try {
     const params = new URLSearchParams({
       term: query,
@@ -219,34 +327,23 @@ export async function fetchWorkerItunesSearch(query: string): Promise<readonly I
       limit: "8",
     });
     const res = await fetch(`/api/search/search?${params.toString()}`);
-    if (!res.ok) return [];
-    const raw: unknown = await res.json();
-    if (typeof raw !== "object" || raw === null || !("results" in raw)) return [];
-    const list = (raw as { readonly results?: unknown }).results;
-    if (!Array.isArray(list)) return [];
-
-    const out: ItunesSearchResult[] = [];
-    for (const item of list) {
-      if (typeof item !== "object" || item === null) continue;
-      const rec = item as Record<string, unknown>;
-      const trackName = typeof rec.trackName === "string" ? rec.trackName.trim() : "";
-      const artistName = typeof rec.artistName === "string" ? rec.artistName.trim() : "";
-      if (!trackName || !artistName) continue;
-      const collectionName = typeof rec.collectionName === "string" ? rec.collectionName : "";
-      const millis = typeof rec.trackTimeMillis === "number" ? rec.trackTimeMillis : 0;
-      const art = typeof rec.artworkUrl100 === "string" ? rec.artworkUrl100 : "";
-      const previewUrl = typeof rec.previewUrl === "string" ? rec.previewUrl : "";
-      out.push({
-        trackName,
-        artistName,
-        collectionName,
-        durationSec: millis > 0 ? Math.round(millis / 1000) : 0,
-        artworkUrl: art,
-        previewUrl,
-      });
+    if (res.ok) {
+      const raw: unknown = await res.json();
+      if (typeof raw === "object" && raw !== null && "results" in raw) {
+        const list = (raw as { readonly results?: unknown }).results;
+        if (Array.isArray(list) && list.length > 0) {
+          return parseItunesItems(list);
+        }
+      }
     }
-    return out;
   } catch {
-    return [];
+    // Fall through to optional direct fallback
   }
+
+  if (allowDirectFallback) {
+    const list = await directItunesJsonp(query, 10);
+    return parseItunesItems(list);
+  }
+
+  return [];
 }

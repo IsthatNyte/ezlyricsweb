@@ -18,6 +18,15 @@ export function createAudioEngine(): AudioEngine {
   audio.preload = "metadata";
   audio.crossOrigin = "anonymous";
 
+  // Separate unattached element for opt-in direct external URLs lacking CORS headers
+  const directAudio = new Audio();
+  directAudio.preload = "metadata";
+  let useDirect = false;
+
+  function activeEl(): HTMLAudioElement {
+    return useDirect ? directAudio : audio;
+  }
+
   let ctx: AudioContext | null = null;
   let sourceNode: MediaElementAudioSourceNode | null = null;
   let analyser: AnalyserNode | null = null;
@@ -34,13 +43,14 @@ export function createAudioEngine(): AudioEngine {
   const endedListeners = new Set<() => void>();
 
   function getSnapshot(): AudioEngineState {
-    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+    const el = activeEl();
+    const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
     return {
-      playing: !audio.paused && !audio.ended && audio.readyState >= 2,
-      currentTime: Number.isFinite(audio.currentTime) ? audio.currentTime : 0,
+      playing: !el.paused && !el.ended && el.readyState >= 2,
+      currentTime: Number.isFinite(el.currentTime) ? el.currentTime : 0,
       duration: dur,
-      volume: audio.volume,
-      ready: audio.readyState >= 1,
+      volume: el.volume,
+      ready: el.readyState >= 1,
     };
   }
 
@@ -96,19 +106,22 @@ export function createAudioEngine(): AudioEngine {
     });
   }
 
-  audio.addEventListener("play", emitState);
-  audio.addEventListener("playing", emitState);
-  audio.addEventListener("canplay", emitState);
-  audio.addEventListener("pause", emitState);
-  audio.addEventListener("loadedmetadata", emitState);
-  audio.addEventListener("durationchange", emitState);
-  audio.addEventListener("seeked", emitState);
-  audio.addEventListener("ended", () => {
-    emitState();
-    for (const cb of endedListeners) {
-      cb();
-    }
-  });
+  for (const el of [audio, directAudio]) {
+    el.addEventListener("play", emitState);
+    el.addEventListener("playing", emitState);
+    el.addEventListener("canplay", emitState);
+    el.addEventListener("pause", emitState);
+    el.addEventListener("loadedmetadata", emitState);
+    el.addEventListener("durationchange", emitState);
+    el.addEventListener("seeked", emitState);
+    el.addEventListener("ended", () => {
+      if (el !== activeEl()) return;
+      emitState();
+      for (const cb of endedListeners) {
+        cb();
+      }
+    });
+  }
 
   if ("mediaSession" in navigator) {
     navigator.mediaSession.setActionHandler("play", () => {
@@ -126,40 +139,53 @@ export function createAudioEngine(): AudioEngine {
 
   const engine: AudioEngine = {
     async loadSource(source: string | File, meta?: AudioTrackMeta): Promise<void> {
+      audio.pause();
+      directAudio.pause();
       if (currentObjectUrl) {
         URL.revokeObjectURL(currentObjectUrl);
         currentObjectUrl = null;
       }
       if (source instanceof File) {
+        useDirect = false;
         currentObjectUrl = URL.createObjectURL(source);
         audio.src = currentObjectUrl;
+        audio.load();
+      } else if (/^https?:\/\//i.test(source)) {
+        useDirect = true;
+        directAudio.volume = audio.volume;
+        directAudio.src = source;
+        directAudio.load();
       } else {
+        useDirect = false;
         audio.src = source;
+        audio.load();
       }
-      audio.load();
       updateMediaSession(meta);
       emitState();
     },
 
     async play(): Promise<void> {
-      ensureGraph();
-      if (ctx && ctx.state === "suspended") {
-        await ctx.resume().catch(() => {});
+      const el = activeEl();
+      if (!useDirect) {
+        ensureGraph();
+        if (ctx && ctx.state === "suspended") {
+          await ctx.resume().catch(() => {});
+        }
       }
-      await audio.play();
-      if (ctx && ctx.state === "suspended") {
+      await el.play();
+      if (!useDirect && ctx && ctx.state === "suspended") {
         await ctx.resume().catch(() => {});
       }
       emitState();
     },
 
     pause(): void {
-      audio.pause();
+      activeEl().pause();
       emitState();
     },
 
     async togglePlay(): Promise<boolean> {
-      if (audio.paused) {
+      if (activeEl().paused) {
         await engine.play();
         return true;
       }
@@ -168,30 +194,45 @@ export function createAudioEngine(): AudioEngine {
     },
 
     seek(seconds: number): void {
+      const el = activeEl();
       const dur = engine.getDuration();
       const clamped = dur > 0 ? Math.max(0, Math.min(dur, seconds)) : Math.max(0, seconds);
-      audio.currentTime = clamped;
+      el.currentTime = clamped;
       emitState();
     },
 
     setVolume(level: number): void {
-      audio.volume = Math.max(0, Math.min(1, level));
+      const v = Math.max(0, Math.min(1, level));
+      audio.volume = v;
+      directAudio.volume = v;
       emitState();
     },
 
     getTime(): number {
-      return Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+      const el = activeEl();
+      return Number.isFinite(el.currentTime) ? el.currentTime : 0;
     },
 
     getDuration(): number {
-      return Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+      const el = activeEl();
+      return Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
     },
 
     isPlaying(): boolean {
-      return !audio.paused && !audio.ended && audio.readyState >= 2;
+      const el = activeEl();
+      return !el.paused && !el.ended && el.readyState >= 2;
     },
 
     getFftBands(): Float32Array {
+      if (useDirect && engine.isPlaying()) {
+        // Gentle synthetic pulse when playing unattached direct fallback stream
+        const t = performance.now() * 0.004;
+        for (let i = 0; i < 8; i++) {
+          smoothBands[i] = 0.22 + 0.16 * Math.abs(Math.sin(t + i * 0.7));
+        }
+        curPeak = 0.36;
+        return smoothBands;
+      }
       if (!analyser || !ctx || !engine.isPlaying()) {
         for (let i = 0; i < 8; i++) {
           const prev = smoothBands[i] ?? 0.05;

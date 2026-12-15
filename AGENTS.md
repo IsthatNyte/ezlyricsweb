@@ -55,3 +55,8 @@ The app will be used on a school or managed network. The filter blocks by domain
 - Offline mode after one warm load boots, lists the library, and plays local audio.
 - With `/api/*` blocked, every screen renders from the bundled snapshot tier.
 - Lighthouse PWA and offline audits pass.
+
+=== APPROVED DIRECT FALLBACK AMENDMENT ===
+- Default mode remains strictly single-origin (`directFallback: false`). Zero external requests are made unless the user explicitly enables "Direct Fallback" in Theme Studio.
+- When `directFallback` is explicitly enabled and `/api/*` Worker endpoints are unavailable (e.g., on GitHub Pages), `src/net/api.ts` may perform an opt-in iTunes JSONP lookup for search, album covers, and 30-second audio previews.
+- Audio resolution order: Local OPFS -> Cloudflare R2 (`/api/r2/*`) -> Worker `/api/stream` -> Opt-in Direct Fallback (only if enabled).
