@@ -1,4 +1,4 @@
-const CACHE_VERSION = "ezlyrics-v5";
+const CACHE_VERSION = "ezlyrics-v6";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -109,6 +109,27 @@ self.addEventListener("fetch", (event) => {
           return respondWithRange(request, cached);
         }
         return fetch(request);
+      })()
+    );
+    return;
+  }
+
+  // NetworkFirst for HTML navigations so new deploys load immediately while offline still works
+  if (request.mode === "navigate") {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(CACHE_VERSION);
+        try {
+          const fresh = await fetch(request);
+          if (fresh && fresh.ok && fresh.status === 200) {
+            cache.put("./index.html", fresh.clone()).catch(() => {});
+          }
+          return fresh;
+        } catch {
+          const cached = (await cache.match(request)) || (await cache.match("./index.html"));
+          if (cached) return cached;
+          return new Response("Offline", { status: 503 });
+        }
       })()
     );
     return;
