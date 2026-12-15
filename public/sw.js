@@ -1,4 +1,4 @@
-const CACHE_VERSION = "ezlyrics-v2";
+const CACHE_VERSION = "ezlyrics-v3";
 const SHELL_ASSETS = [
   "./",
   "./index.html",

@@ -8,6 +8,7 @@ import {
 } from "../net/api";
 import {
   getLocalAudioFile,
+  getLocalCoverBlobUrl,
   getLocalLrcText,
   importLocalMusicFolder,
   loadLibraryIndex,
@@ -17,8 +18,10 @@ import {
 import { getStorageQuota } from "../store/opfs";
 import { loadSettings, saveSetting, type AppSettings } from "../store/settings";
 import { createCoverPulse } from "./coverPulse";
+import { createGridEditor } from "./editMode";
 import { createLyricsRenderer } from "./lyricsRenderer";
 import { createModalsManager } from "./modals";
+import { createPopoutMiniplayer } from "./popoutMini";
 import { createWaveVisualizer } from "./visualizer";
 
 function formatTime(sec: number): string {
@@ -26,6 +29,43 @@ function formatTime(sec: number): string {
   const m = Math.floor(s / 60);
   const rem = s % 60;
   return `${m}:${rem < 10 ? "0" : ""}${rem}`;
+}
+
+function extractDominantColorFromImage(img: HTMLImageElement): string | null {
+  try {
+    const c = document.createElement("canvas");
+    c.width = 24;
+    c.height = 24;
+    const ctx = c.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, 24, 24);
+    const data = ctx.getImageData(0, 0, 24, 24).data;
+    let bestR = 212;
+    let bestG = 163;
+    let bestB = 89;
+    let bestScore = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i] ?? 0;
+      const g = data[i + 1] ?? 0;
+      const b = data[i + 2] ?? 0;
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      if (lum > 0.16 && lum < 0.86) {
+        const score = sat * 2.1 + (1 - Math.abs(lum - 0.54));
+        if (score > bestScore) {
+          bestScore = score;
+          bestR = r;
+          bestG = g;
+          bestB = b;
+        }
+      }
+    }
+    return `#${bestR.toString(16).padStart(2, "0")}${bestG.toString(16).padStart(2, "0")}${bestB.toString(16).padStart(2, "0")}`;
+  } catch {
+    return null;
+  }
 }
 
 export function initAppController(): void {
@@ -38,6 +78,11 @@ export function initAppController(): void {
   const cdCaseDiscArt = document.getElementById("cdCaseDiscArt");
   const lyricsColumn = document.getElementById("lyricsColumn");
   const secretBar = document.getElementById("secretBar");
+  const recentPopup = document.getElementById("recentPopup");
+  const recentList = document.getElementById("recentList");
+  const controlsCarousel = document.getElementById("controlsCarousel");
+  const controlsPageMain = document.getElementById("controlsPageMain");
+  const controlsPageExtras = document.getElementById("controlsPageExtras");
   const trackTitle = document.getElementById("trackTitle");
   const trackArtist = document.getElementById("trackArtist");
   const timeCurrent = document.getElementById("timeCurrent");
@@ -59,20 +104,27 @@ export function initAppController(): void {
   let settings: AppSettings = loadSettings();
   let library: LocalTrack[] = [];
   let snapshots: readonly SnapshotManifestEntry[] = [];
+  let recentTracks: LocalTrack[] = [];
   let queueIndex = -1;
   let activeTrack: LocalTrack | null = null;
+  let activeSnapshot: SnapshotManifestEntry | null = null;
+  let activeCoverUrl = "./icons/logo_white_pure.png";
+  let currentCoverBlobUrl: string | null = null;
+  let hasAudioLoaded = false;
+  let normEnabled = true;
   let loadToken = 0;
 
   function showToast(msg: string): void {
     if (!toastEl) return;
     toastEl.textContent = msg;
     toastEl.classList.add("show");
-    window.setTimeout(() => toastEl.classList.remove("show"), 2200);
+    window.setTimeout(() => toastEl.classList.remove("show"), 2400);
   }
 
   function setCoverArtwork(url: string | undefined): void {
     if (!coverImg) return;
     if (url && url.trim().length > 0) {
+      activeCoverUrl = url;
       coverImg.src = url;
       coverImg.classList.remove("is-placeholder");
       if (cdCaseDiscArt) cdCaseDiscArt.style.backgroundImage = `url("${url}")`;
@@ -80,7 +132,14 @@ export function initAppController(): void {
         ambientCover.style.backgroundImage = `url("${url}")`;
         ambientCover.classList.add("has-art");
       }
+      coverImg.onload = () => {
+        const dom = extractDominantColorFromImage(coverImg);
+        if (dom) {
+          document.documentElement.style.setProperty("--ui-accent", dom);
+        }
+      };
     } else {
+      activeCoverUrl = "./icons/logo_white_pure.png";
       coverImg.src = "./icons/logo_white_pure.png";
       coverImg.classList.add("is-placeholder");
       if (cdCaseDiscArt) cdCaseDiscArt.style.backgroundImage = "none";
@@ -104,66 +163,58 @@ export function initAppController(): void {
 
   const audio = createAudioEngine();
   audio.setVolume(settings.volume);
-
   const lyricsRenderer = createLyricsRenderer(lyricsScroller);
   const visualizer = createWaveVisualizer(waveCanvas, (ratio) => {
     const dur = audio.getDuration();
     if (dur > 0) audio.seek(ratio * dur);
   });
   const coverPulse = createCoverPulse(coverWrap, coverStage, coverGlare);
+  const gridEditor = createGridEditor(appEl, showToast);
 
-  applySettingsToDom();
-
-  async function playLocalTrack(track: LocalTrack, index: number): Promise<void> {
-    const token = ++loadToken;
-    activeTrack = track;
-    queueIndex = index;
-
-    if (trackTitle) trackTitle.textContent = track.title;
-    if (trackArtist) trackArtist.textContent = track.artist;
-    setCoverArtwork(track.coverUrl);
-
-    const file = await getLocalAudioFile(track);
-    if (token !== loadToken) return;
-
-    if (file) {
-      await audio.loadSource(file, {
-        title: track.title,
-        artist: track.artist,
-        album: track.album,
-        ...(track.coverUrl ? { artworkUrl: track.coverUrl } : {}),
-      });
-      await audio.play().catch(() => {
-        showToast("Tap Play to start audio");
-      });
-    } else {
-      showToast("Local audio file missing from storage");
-    }
-
-    const localLrc = await getLocalLrcText(track);
-    const doc = await resolveLyrics(track.artist, track.title, track.duration, localLrc, (upgraded) => {
-      if (token === loadToken) {
-        lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
-      }
+  function syncPopout(): void {
+    popoutMini.update({
+      title: trackTitle?.textContent ?? "EZ Lyrics",
+      artist: trackArtist?.textContent ?? "",
+      coverUrl: activeCoverUrl,
+      playing: audio.isPlaying(),
+      accentColor:
+        getComputedStyle(document.documentElement).getPropertyValue("--ui-accent").trim() ||
+        settings.accentColor,
     });
-    if (token !== loadToken) return;
-    lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
   }
 
-  async function viewSnapshotEntry(entry: SnapshotManifestEntry): Promise<void> {
-    const token = ++loadToken;
-    activeTrack = null;
-    if (trackTitle) trackTitle.textContent = entry.title;
-    if (trackArtist) trackArtist.textContent = `${entry.artist} (Snapshot)`;
-    setCoverArtwork(undefined);
-
-    const doc = await resolveLyrics(entry.artist, entry.title, entry.duration, null, (upgraded) => {
-      if (token === loadToken) {
-        lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
+  async function handlePlayOrPrompt(): Promise<void> {
+    if (hasAudioLoaded) {
+      await audio.togglePlay().catch(() => {});
+      return;
+    }
+    if (library.length > 0) {
+      const first = library[0];
+      if (first) {
+        await playLocalTrack(first, 0);
+        return;
       }
-    });
-    if (token !== loadToken) return;
-    lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
+    }
+    // Try 30s iTunes preview via worker when viewing a snapshot track; otherwise prompt local folder
+    if (activeSnapshot) {
+      const results = await fetchWorkerItunesSearch(`${activeSnapshot.title} ${activeSnapshot.artist}`);
+      const firstMatch = results.find((r) => r.previewUrl.length > 0);
+      if (firstMatch) {
+        if (firstMatch.artworkUrl) {
+          setCoverArtwork(firstMatch.artworkUrl.replace("100x100bb", "600x600bb"));
+        }
+        hasAudioLoaded = true;
+        await audio.loadSource(firstMatch.previewUrl, {
+          title: activeSnapshot.title,
+          artist: activeSnapshot.artist,
+        });
+        await audio.play().catch(() => {});
+        showToast("Playing 30s preview (import Folder for full audio)");
+        return;
+      }
+    }
+    showToast("Select a local music folder to play full songs offline");
+    void handleImportFolder();
   }
 
   function playNext(): void {
@@ -190,11 +241,128 @@ export function initAppController(): void {
     if (prevTrack) void playLocalTrack(prevTrack, prevIdx);
   }
 
+  const popoutMini = createPopoutMiniplayer({
+    onTogglePlay: () => void handlePlayOrPrompt(),
+    onPrev: playPrev,
+    onNext: playNext,
+  });
+
+  applySettingsToDom();
+
+  function renderRecentSongs(): void {
+    if (!recentList) return;
+    recentList.innerHTML = "";
+    if (recentTracks.length === 0) {
+      recentList.innerHTML = '<div class="modal-empty">No recent tracks played yet.</div>';
+      return;
+    }
+    for (const t of recentTracks) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "modal-row";
+      btn.innerHTML = `
+        <span class="row-meta">
+          <span class="row-title"></span>
+          <span class="row-sub"></span>
+        </span>
+        <span class="row-pill">Play</span>
+      `;
+      const tEl = btn.querySelector(".row-title");
+      const aEl = btn.querySelector(".row-sub");
+      if (tEl) tEl.textContent = t.title;
+      if (aEl) aEl.textContent = t.artist;
+      btn.addEventListener("click", () => {
+        recentPopup?.classList.remove("open");
+        const idx = library.findIndex((x) => x.id === t.id);
+        void playLocalTrack(t, Math.max(0, idx));
+      });
+      recentList.appendChild(btn);
+    }
+  }
+
+  async function playLocalTrack(track: LocalTrack, index: number): Promise<void> {
+    const token = ++loadToken;
+    activeTrack = track;
+    activeSnapshot = null;
+    queueIndex = index;
+
+    recentTracks = [track, ...recentTracks.filter((x) => x.id !== track.id)].slice(0, 12);
+    if (recentPopup?.classList.contains("open")) renderRecentSongs();
+
+    if (trackTitle) trackTitle.textContent = track.title;
+    if (trackArtist) trackArtist.textContent = track.artist;
+
+    if (currentCoverBlobUrl) {
+      URL.revokeObjectURL(currentCoverBlobUrl);
+      currentCoverBlobUrl = null;
+    }
+    const embeddedCover = await getLocalCoverBlobUrl(track);
+    if (token !== loadToken) return;
+    if (embeddedCover) {
+      currentCoverBlobUrl = embeddedCover;
+      setCoverArtwork(embeddedCover);
+    } else if (track.coverUrl) {
+      setCoverArtwork(track.coverUrl);
+    } else {
+      setCoverArtwork(undefined);
+    }
+
+    const file = await getLocalAudioFile(track);
+    if (token !== loadToken) return;
+
+    if (file) {
+      hasAudioLoaded = true;
+      await audio.loadSource(file, {
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        ...(embeddedCover ? { artworkUrl: embeddedCover } : {}),
+      });
+      await audio.play().catch(() => {
+        showToast("Click Play to start audio");
+      });
+    } else {
+      hasAudioLoaded = false;
+      showToast("Local audio file missing from storage");
+    }
+
+    syncPopout();
+
+    const localLrc = await getLocalLrcText(track);
+    const doc = await resolveLyrics(track.artist, track.title, track.duration, localLrc, (upgraded) => {
+      if (token === loadToken) {
+        lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
+      }
+    });
+    if (token !== loadToken) return;
+    lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
+  }
+
+  async function viewSnapshotEntry(entry: SnapshotManifestEntry): Promise<void> {
+    const token = ++loadToken;
+    activeTrack = null;
+    activeSnapshot = entry;
+    hasAudioLoaded = false;
+    if (trackTitle) trackTitle.textContent = entry.title;
+    if (trackArtist) trackArtist.textContent = `${entry.artist} (Snapshot)`;
+    setCoverArtwork(undefined);
+    syncPopout();
+
+    const doc = await resolveLyrics(entry.artist, entry.title, entry.duration, null, (upgraded) => {
+      if (token === loadToken) {
+        lyricsRenderer.setLyrics(upgraded.lines, (sec) => audio.seek(sec));
+      }
+    });
+    if (token !== loadToken) return;
+    lyricsRenderer.setLyrics(doc.lines, (sec) => audio.seek(sec));
+  }
+
   audio.setMediaHandlers({ onNext: playNext, onPrev: playPrev });
 
   audio.onStateChange((st) => {
     document.body.classList.toggle("is-playing", st.playing);
     if (timeDuration) timeDuration.textContent = formatTime(st.duration);
+    syncPopout();
   });
 
   audio.onEnded(() => {
@@ -207,7 +375,7 @@ export function initAppController(): void {
   });
 
   async function handleImportFolder(): Promise<void> {
-    showToast("Importing local music folder...");
+    showToast("Choose a local folder with MP3, M4A, WAV, or FLAC files...");
     try {
       library = await importLocalMusicFolder((done, total) => {
         showToast(`Imported ${done}/${total} tracks`);
@@ -216,7 +384,7 @@ export function initAppController(): void {
       const q = await getStorageQuota();
       modals.renderQuota(q.usageBytes, q.quotaBytes);
       showToast(`Library ready: ${library.length} tracks`);
-      if (library.length > 0 && !activeTrack) {
+      if (library.length > 0) {
         const first = library[0];
         if (first) void playLocalTrack(first, 0);
       }
@@ -260,6 +428,7 @@ export function initAppController(): void {
     },
     onPlayPreview: (item: ItunesSearchResult) => {
       if (!item.previewUrl) return;
+      hasAudioLoaded = true;
       if (trackTitle) trackTitle.textContent = item.trackName;
       if (trackArtist) trackArtist.textContent = `${item.artistName} (30s Preview)`;
       void audio
@@ -280,38 +449,66 @@ export function initAppController(): void {
     },
   });
 
+  // 5-Button Secret Bar Wiring (matches Screenshot 1 & 2)
   document.getElementById("logoSecretBtn")?.addEventListener("click", () => {
     secretBar?.classList.toggle("open");
   });
+
+  const secretEditBtn = document.getElementById("secretEditBtn");
+  const secretRemoveBtn = document.getElementById("secretRemoveBtn");
+  const secretAddBtn = document.getElementById("secretAddBtn");
+
+  secretEditBtn?.addEventListener("click", () => {
+    const active = gridEditor.toggleEditMode();
+    secretEditBtn.classList.toggle("active", active);
+    secretRemoveBtn?.classList.remove("active");
+  });
+
+  secretAddBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    gridEditor.toggleAddDropdown(secretAddBtn);
+  });
+
+  secretRemoveBtn?.addEventListener("click", () => {
+    const active = gridEditor.toggleRemoveMode();
+    secretRemoveBtn.classList.toggle("active", active);
+    secretEditBtn?.classList.remove("active");
+  });
+
+  document.getElementById("secretRecentBtn")?.addEventListener("click", () => {
+    renderRecentSongs();
+    recentPopup?.classList.toggle("open");
+  });
+  document.getElementById("closeRecentBtn")?.addEventListener("click", () => {
+    recentPopup?.classList.remove("open");
+  });
+
   document.getElementById("secretStudioBtn")?.addEventListener("click", () => {
     modals.toggleStudio();
     void getStorageQuota().then((q) => modals.renderQuota(q.usageBytes, q.quotaBytes));
   });
-  const coverStyles: readonly string[] = ["var-cdcase", "var-default", "var-disc"];
-  let coverStyleIdx = 0;
-  document.getElementById("secretCoverStyleBtn")?.addEventListener("click", () => {
-    coverWrap.classList.remove("var-cdcase", "var-default", "var-disc");
-    coverStyleIdx = (coverStyleIdx + 1) % coverStyles.length;
-    const nextStyle = coverStyles[coverStyleIdx] ?? "var-cdcase";
-    coverWrap.classList.add(nextStyle);
-    showToast(nextStyle === "var-cdcase" ? "CD Case Cover" : nextStyle === "var-disc" ? "Spinning Disc Cover" : "Clean Square Cover");
-  });
-  document.getElementById("secretBlurBtn")?.addEventListener("click", () => {
-    settings = { ...settings, blurFocus: !settings.blurFocus };
-    saveSetting("blurFocus", settings.blurFocus);
-    applySettingsToDom();
-    showToast(settings.blurFocus ? "Depth Blur ON" : "Depth Blur OFF");
-  });
-  document.getElementById("secretAlignBtn")?.addEventListener("click", () => {
-    const centered = lyricsColumn?.classList.toggle("lyrics-centered") ?? true;
-    showToast(centered ? "Centered Lyrics" : "Left-Aligned Lyrics");
-  });
-  document.getElementById("secretFolderBtn")?.addEventListener("click", () => void handleImportFolder());
 
+  // Topbar Buttons
   document.getElementById("btnPickFolder")?.addEventListener("click", () => void handleImportFolder());
   document.getElementById("btnSearch")?.addEventListener("click", () => modals.toggleSearch());
   document.getElementById("btnPlaylists")?.addEventListener("click", () => modals.toggleLibrary());
   btnQueue?.addEventListener("click", () => modals.toggleLibrary());
+
+  const openPopout = (): void => {
+    void popoutMini.open({
+      title: trackTitle?.textContent ?? "EZ Lyrics",
+      artist: trackArtist?.textContent ?? "",
+      coverUrl: activeCoverUrl,
+      playing: audio.isPlaying(),
+      accentColor:
+        getComputedStyle(document.documentElement).getPropertyValue("--ui-accent").trim() ||
+        settings.accentColor,
+    });
+  };
+
+  document.getElementById("btnPopoutTop")?.addEventListener("click", openPopout);
+  document.getElementById("extraPopoutBtn")?.addEventListener("click", openPopout);
+
   document.getElementById("btnFullscreen")?.addEventListener("click", () => {
     if (!document.fullscreenElement) {
       void document.documentElement.requestFullscreen().catch(() => {});
@@ -320,7 +517,67 @@ export function initAppController(): void {
     }
   });
 
-  btnPlay?.addEventListener("click", () => void audio.togglePlay().catch(() => {}));
+  // Controls Carousel Switching (Page 1 <-> Page 2)
+  let showingExtras = false;
+  const toggleCarouselPage = (): void => {
+    showingExtras = !showingExtras;
+    controlsPageMain?.classList.toggle("active", !showingExtras);
+    controlsPageExtras?.classList.toggle("active", showingExtras);
+    controlsCarousel?.classList.toggle("show-extras", showingExtras);
+  };
+  document.getElementById("carouselPrev")?.addEventListener("click", toggleCarouselPage);
+  document.getElementById("carouselNext")?.addEventListener("click", toggleCarouselPage);
+
+  // Page 2 Extra Controls Wiring
+  document.getElementById("extraBlurBtn")?.addEventListener("click", () => {
+    settings = { ...settings, blurFocus: !settings.blurFocus };
+    saveSetting("blurFocus", settings.blurFocus);
+    applySettingsToDom();
+    showToast(settings.blurFocus ? "Depth Blur ON" : "Depth Blur OFF");
+  });
+
+  document.getElementById("extraAlignBtn")?.addEventListener("click", () => {
+    const centered = lyricsColumn?.classList.toggle("lyrics-centered") ?? true;
+    showToast(centered ? "Centered Lyrics" : "Left-Aligned Lyrics");
+  });
+
+  const coverStyles: readonly string[] = ["var-cdcase", "var-default", "var-disc"];
+  let coverStyleIdx = 0;
+  document.getElementById("extraCoverBtn")?.addEventListener("click", () => {
+    coverWrap.classList.remove("var-cdcase", "var-default", "var-disc");
+    coverStyleIdx = (coverStyleIdx + 1) % coverStyles.length;
+    const nextStyle = coverStyles[coverStyleIdx] ?? "var-cdcase";
+    coverWrap.classList.add(nextStyle);
+    showToast(
+      nextStyle === "var-cdcase"
+        ? "CD Case Cover"
+        : nextStyle === "var-disc"
+          ? "Spinning Disc Cover"
+          : "Clean Square Cover"
+    );
+  });
+
+  const extraNormBtn = document.getElementById("extraNormBtn");
+  extraNormBtn?.addEventListener("click", () => {
+    normEnabled = !normEnabled;
+    audio.setNormalization(normEnabled);
+    extraNormBtn.classList.toggle("active", normEnabled);
+    showToast(normEnabled ? "Audio Normalization ON" : "Audio Normalization OFF");
+  });
+
+  document.getElementById("extraShareBtn")?.addEventListener("click", () => {
+    const activeLine = lyricsScroller.querySelector(".lyric-line.active")?.textContent?.trim() ?? "";
+    const text = activeLine
+      ? `"${activeLine}" - ${trackTitle?.textContent ?? ""} (${trackArtist?.textContent ?? ""})`
+      : `${trackTitle?.textContent ?? ""} - ${trackArtist?.textContent ?? ""}`;
+    void navigator.clipboard
+      ?.writeText(text)
+      .then(() => showToast("Copied to clipboard"))
+      .catch(() => showToast("Clipboard unavailable"));
+  });
+
+  // Main Playback Controls
+  btnPlay?.addEventListener("click", () => void handlePlayOrPrompt());
   btnNext?.addEventListener("click", playNext);
   btnPrev?.addEventListener("click", playPrev);
   btnLoop?.addEventListener("click", () => {
@@ -334,11 +591,20 @@ export function initAppController(): void {
     applySettingsToDom();
   });
 
+  document.addEventListener("click", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (target && !target.closest(".add-part-dropdown, #secretAddBtn")) {
+      gridEditor.closeDropdown();
+    }
+  });
+
   window.addEventListener("resize", () => visualizer.resize());
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       modals.closeAll();
+      gridEditor.closeDropdown();
+      recentPopup?.classList.remove("open");
       return;
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -350,7 +616,7 @@ export function initAppController(): void {
     if (tag === "input" || tag === "textarea" || tag === "select") return;
     if (e.code === "Space") {
       e.preventDefault();
-      void audio.togglePlay().catch(() => {});
+      void handlePlayOrPrompt();
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
       audio.seek(audio.getTime() + 5);
@@ -367,7 +633,10 @@ export function initAppController(): void {
       snapshots = snap;
       modals.renderLibrary(library, snapshots);
       modals.renderQuota(quota.usageBytes, quota.quotaBytes);
-      if (library.length === 0 && snapshots.length > 0) {
+      if (library.length > 0) {
+        const first = library[0];
+        if (first) void playLocalTrack(first, 0);
+      } else if (snapshots.length > 0) {
         const firstSnap = snapshots[0];
         if (firstSnap) void viewSnapshotEntry(firstSnap);
       }

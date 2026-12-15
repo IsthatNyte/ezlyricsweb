@@ -967,3 +967,183 @@ select.modal-input option {
     gap: 18px;
   }
 }
+
+/* ============================================================================
+   GRID-BASED CUSTOMIZATION OVERLAY, CONTROLS CAROUSEL & RECENT SONGS POPUP
+   ============================================================================ */
+.snap-grid-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+    radial-gradient(circle, rgba(255, 255, 255, 0.22) 1px, transparent 1px);
+  background-size: 12px 12px, 12px 12px, 24px 24px;
+  transition: opacity 0.25s ease;
+}
+
+body.edit-mode .snap-grid-overlay {
+  opacity: 1;
+}
+
+.ui-part {
+  position: relative;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.ui-part.dragging-part {
+  transition: none;
+  z-index: 80;
+}
+
+.ui-part.part-hidden {
+  display: none;
+}
+
+body.edit-mode .ui-part {
+  outline: 1.5px dashed rgba(255, 255, 255, 0.48);
+  outline-offset: 6px;
+  border-radius: 14px;
+  cursor: grab;
+  user-select: none;
+}
+
+body.edit-mode .ui-part:active {
+  cursor: grabbing;
+}
+
+body.remove-mode .ui-part {
+  outline: 1.5px dashed rgba(255, 90, 120, 0.72);
+  outline-offset: 6px;
+  border-radius: 14px;
+  cursor: pointer;
+}
+
+body.remove-mode .ui-part:hover {
+  outline-color: #ff4d6d;
+  opacity: 0.75;
+}
+
+.part-scale-handle {
+  display: none;
+  position: absolute;
+  right: -9px;
+  bottom: -9px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid #0b0c12;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+  cursor: nwse-resize;
+  z-index: 90;
+}
+
+body.edit-mode .part-scale-handle {
+  display: block;
+}
+
+.add-part-dropdown {
+  position: fixed;
+  min-width: 220px;
+  z-index: 300;
+  background: var(--ui-surface);
+  backdrop-filter: blur(34px) saturate(185%);
+  -webkit-backdrop-filter: blur(34px) saturate(185%);
+  border: 1px solid var(--ui-border);
+  border-radius: 14px;
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.72);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  opacity: 0;
+  transform: translateY(-8px) scale(0.94);
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.add-part-dropdown.open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+/* Hover Controls Carousel */
+.controls-carousel {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 54px;
+}
+
+.carousel-arrow {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--ui-border);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.72);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.controls-carousel:hover .carousel-arrow,
+.controls-carousel.show-extras .carousel-arrow {
+  opacity: 1;
+}
+
+.carousel-arrow:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.controls-page {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(8px, 1.3vw, 16px);
+}
+
+.controls-page.active {
+  display: flex;
+}
+
+/* Recent Songs Popup Over Lyrics */
+.lyrics-column {
+  position: relative;
+}
+
+.recent-popup {
+  position: absolute;
+  inset: 14px;
+  z-index: 60;
+  background: var(--ui-surface);
+  backdrop-filter: blur(34px) saturate(185%);
+  -webkit-backdrop-filter: blur(34px) saturate(185%);
+  border: 1px solid var(--ui-border);
+  border-radius: 18px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  opacity: 0;
+  transform: translateY(18px) scale(0.94);
+  pointer-events: none;
+  transition: opacity 0.24s ease, transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.recent-popup.open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}

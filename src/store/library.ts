@@ -1,3 +1,4 @@
+import { readId3TagsFromFile } from "./id3";
 import { readOpfsFile, readOpfsText, requestPersistentStorage, writeOpfsFile } from "./opfs";
 
 export interface LocalTrack {
@@ -8,6 +9,7 @@ export interface LocalTrack {
   readonly album: string;
   readonly duration: number;
   readonly lrcFileName?: string;
+  readonly coverFileName?: string;
   readonly coverUrl?: string;
 }
 
@@ -16,6 +18,7 @@ const INDEX_DIR = "meta";
 const INDEX_FILE = "library.json";
 const AUDIO_DIR = "audio";
 const LYRICS_DIR = "lrc";
+const COVERS_DIR = "covers";
 
 interface DirectoryPickerWindow extends Window {
   showDirectoryPicker?: (options?: { mode?: "read" | "readwrite" }) => Promise<FileSystemDirectoryHandle>;
@@ -166,7 +169,11 @@ export async function importLocalMusicFolder(
 
   let doneCount = 0;
   for (const file of audioFiles) {
-    const { artist, title } = parseArtistTitle(file.name);
+    const fallbackMeta = parseArtistTitle(file.name);
+    const id3 = await readId3TagsFromFile(file);
+    const title = id3.title ?? fallbackMeta.title;
+    const artist = id3.artist ?? fallbackMeta.artist;
+    const album = id3.album ?? "";
     const id = makeTrackId(artist, title, file.name);
     const safeAudioName = `${id}${getExt(file.name)}`;
 
@@ -179,10 +186,23 @@ export async function importLocalMusicFolder(
       await writeOpfsFile(LYRICS_DIR, lrcFileName, matchedLrc);
     }
 
+    let coverFileName: string | undefined;
+    if (id3.coverBlob) {
+      coverFileName = `${id}.img`;
+      await writeOpfsFile(COVERS_DIR, coverFileName, id3.coverBlob);
+    }
+
     const duration = await probeAudioDuration(file);
-    const track: LocalTrack = lrcFileName
-      ? { id, fileName: safeAudioName, title, artist, album: "", duration, lrcFileName }
-      : { id, fileName: safeAudioName, title, artist, album: "", duration };
+    const track: LocalTrack = {
+      id,
+      fileName: safeAudioName,
+      title,
+      artist,
+      album,
+      duration,
+      ...(lrcFileName ? { lrcFileName } : {}),
+      ...(coverFileName ? { coverFileName } : {}),
+    };
 
     byId.set(id, track);
     doneCount++;
@@ -201,6 +221,13 @@ export async function getLocalAudioFile(track: LocalTrack): Promise<File | null>
 export async function getLocalLrcText(track: LocalTrack): Promise<string | null> {
   if (!track.lrcFileName) return null;
   return readOpfsText(LYRICS_DIR, track.lrcFileName);
+}
+
+export async function getLocalCoverBlobUrl(track: LocalTrack): Promise<string | null> {
+  if (!track.coverFileName) return null;
+  const file = await readOpfsFile(COVERS_DIR, track.coverFileName);
+  if (!file) return null;
+  return URL.createObjectURL(file);
 }
 
 export async function updateTrackMetadata(
