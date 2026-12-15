@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "prebuild": "node scripts/snapshot-lyrics.mjs",
     "build": "tsc --noEmit && vite build",
+    "postbuild": "node -e \"import('node:fs').then(fs => fs.copyFileSync('worker.js', 'dist/_worker.js'))\"",
     "preview": "vite preview"
   },
   "devDependencies": {
