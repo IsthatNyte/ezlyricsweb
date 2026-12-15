@@ -261,6 +261,12 @@ export function createLyricsRenderer(scroller: HTMLElement): LyricsRenderer {
         });
       }
       scroller.appendChild(frag);
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (!entry) continue;
+        entry.el.dataset.dist = i === 0 ? "0" : i === 1 ? "1" : i === 2 ? "2" : "far";
+        if (i === 0) entry.el.classList.add("active");
+      }
     },
 
     update(currentTime: number): void {

@@ -1,5 +1,5 @@
 export interface WaveVisualizer {
-  draw(bands: Float32Array, progress: number, accentColor: string): void;
+  draw(bands: Float32Array, progress: number, accentColor: string, isPlaying: boolean): void;
   resize(): void;
 }
 
@@ -10,6 +10,7 @@ export function createWaveVisualizer(
   const ctx = canvas.getContext("2d");
   let width = 320;
   let height = 36;
+  let phase = 0;
 
   function resize(): void {
     const rect = canvas.getBoundingClientRect();
@@ -34,32 +35,62 @@ export function createWaveVisualizer(
 
   return {
     resize,
-    draw(bands: Float32Array, progress: number, accentColor: string): void {
+    draw(bands: Float32Array, progress: number, accentColor: string, isPlaying: boolean): void {
       if (!ctx) return;
       ctx.clearRect(0, 0, width, height);
 
-      const barCount = 44;
-      const gap = 3;
-      const barW = Math.max(2, (width - gap * (barCount - 1)) / barCount);
+      if (isPlaying) {
+        phase += 0.085;
+      }
+
       const midY = height / 2;
       const clampedProg = Math.max(0, Math.min(1, progress));
+      const bass = Math.max(bands[0] ?? 0.05, bands[1] ?? 0.05);
+      const amp = isPlaying ? Math.max(2.5, bass * (height * 0.44)) : 1.5;
 
-      for (let i = 0; i < barCount; i++) {
-        const normPos = i / Math.max(1, barCount - 1);
-        const fIdx = normPos * 7;
-        const i0 = Math.floor(fIdx);
-        const i1 = Math.min(7, i0 + 1);
-        const frac = fIdx - i0;
-        const energy = (bands[i0] ?? 0.05) * (1 - frac) + (bands[i1] ?? 0.05) * frac;
+      // Fluid dual-layer sine wave matching original desktop player
+      const layers: readonly { readonly freq: number; readonly speed: number; readonly alpha: number; readonly lw: number }[] = [
+        { freq: 0.028, speed: 1.0, alpha: 0.35, lw: 2.2 },
+        { freq: 0.022, speed: -0.75, alpha: 0.92, lw: 2.6 },
+      ];
 
-        const barH = Math.max(4, Math.min(height - 4, energy * (height - 4)));
-        const x = i * (barW + gap);
-        const y = midY - barH / 2;
+      for (const layer of layers) {
+        ctx.save();
+        ctx.lineWidth = layer.lw;
+        ctx.lineCap = "round";
 
-        ctx.fillStyle = normPos <= clampedProg ? accentColor : "rgba(255, 255, 255, 0.22)";
+        // Unplayed track
         ctx.beginPath();
-        ctx.roundRect(x, y, barW, barH, barW / 2);
-        ctx.fill();
+        for (let x = 0; x <= width; x += 3) {
+          const norm = x / width;
+          const envelope = Math.sin(norm * Math.PI);
+          const y = midY + Math.sin(x * layer.freq + phase * layer.speed) * amp * envelope;
+          if (x === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(layer.alpha * 0.24).toFixed(2)})`;
+        ctx.stroke();
+
+        // Played accent portion
+        if (clampedProg > 0.002) {
+          const splitX = width * clampedProg;
+          ctx.beginPath();
+          ctx.rect(0, 0, splitX, height);
+          ctx.clip();
+
+          ctx.beginPath();
+          for (let x = 0; x <= splitX + 3; x += 3) {
+            const norm = x / width;
+            const envelope = Math.sin(norm * Math.PI);
+            const y = midY + Math.sin(x * layer.freq + phase * layer.speed) * amp * envelope;
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = accentColor;
+          ctx.globalAlpha = layer.alpha;
+          ctx.stroke();
+        }
+        ctx.restore();
       }
     },
   };

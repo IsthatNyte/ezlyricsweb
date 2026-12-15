@@ -1,9 +1,10 @@
-const CACHE_VERSION = "ezlyrics-v1";
+const CACHE_VERSION = "ezlyrics-v2";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./icons/logo.png",
+  "./icons/logo_white_pure.png",
   "./lyrics/manifest.json",
 ];
 
