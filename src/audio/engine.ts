@@ -19,9 +19,11 @@ interface YTPlayerInstance {
   stopVideo(): void;
   seekTo(seconds: number, allowSeekAhead?: boolean): void;
   setVolume(volume: number): void;
+  unMute(): void;
   getCurrentTime(): number;
   getDuration(): number;
   getPlayerState(): number;
+  getIframe?(): HTMLIFrameElement;
   loadVideoById(videoId: string): void;
   destroy(): void;
 }
@@ -38,6 +40,7 @@ interface YTGlobal {
       readonly events?: {
         readonly onReady?: () => void;
         readonly onStateChange?: (ev: { readonly data: number }) => void;
+        readonly onError?: (ev: { readonly data: number }) => void;
       };
     }
   ) => YTPlayerInstance;
@@ -92,65 +95,107 @@ export function createAudioEngine(): AudioEngine {
   let ytPlayer: YTPlayerInstance | null = null;
   let ytReady = false;
   let ytPlaying = false;
-  let ytPendingVideoId: string | null = null;
+  let ytCandidateIds: string[] = [];
+  let ytCandidateIdx = 0;
   let ytHostDiv: HTMLDivElement | null = null;
+  let ytReadyPromise: Promise<void> | null = null;
 
   function activeEl(): HTMLAudioElement {
     return mode === "direct" ? directAudio : audio;
   }
 
-  async function ensureYoutubePlayer(videoId: string): Promise<void> {
-    ytPendingVideoId = videoId;
+  async function ensureYoutubePlayer(rawIds: string): Promise<void> {
+    ytCandidateIds = rawIds
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length === 11);
+    ytCandidateIdx = 0;
+    const firstId = ytCandidateIds[0];
+    if (!firstId) return;
+
     if (ytPlayer && ytReady) {
-      ytPlayer.loadVideoById(videoId);
+      ytPlayer.loadVideoById(firstId);
+      ytPlayer.unMute();
       ytPlayer.setVolume(Math.round(audio.volume * 100));
+      ytPlayer.playVideo();
       return;
     }
+
     const YT = await loadYoutubeIframeApi();
     if (!YT || typeof document === "undefined") return;
+
     if (!ytHostDiv) {
       ytHostDiv = document.createElement("div");
       ytHostDiv.id = "ezYtAudioHost";
+      // Must be in-viewport and >= 200x200 so Chrome and YouTube do not block/throttle iframe playback
       ytHostDiv.style.cssText =
-        "position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;";
+        "position:fixed;bottom:0;right:0;width:200px;height:200px;opacity:0.001;z-index:-1;pointer-events:none;overflow:hidden;";
       const inner = document.createElement("div");
       ytHostDiv.appendChild(inner);
       document.body.appendChild(ytHostDiv);
-      ytPlayer = new YT.Player(inner, {
-        host: "https://www.youtube-nocookie.com",
-        width: 1,
-        height: 1,
-        videoId,
-        playerVars: {
-          autoplay: 1,
-          controls: 0,
-          disablekb: 1,
-          fs: 0,
-          modestbranding: 1,
-          playsinline: 1,
-        },
-        events: {
-          onReady: () => {
-            ytReady = true;
-            ytPlayer?.setVolume(Math.round(audio.volume * 100));
-            if (ytPendingVideoId && mode === "youtube") {
-              ytPlayer?.playVideo();
-            }
-            emitState();
+
+      ytReadyPromise = new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 4000);
+        ytPlayer = new YT.Player(inner, {
+          host: "https://www.youtube-nocookie.com",
+          width: 200,
+          height: 200,
+          videoId: firstId,
+          playerVars: {
+            autoplay: 1,
+            controls: 0,
+            disablekb: 1,
+            fs: 0,
+            modestbranding: 1,
+            playsinline: 1,
+            origin: window.location.origin,
           },
-          onStateChange: (ev) => {
-            if (mode !== "youtube") return;
-            // YT.PlayerState: 0 = ENDED, 1 = PLAYING, 2 = PAUSED
-            ytPlaying = ev.data === 1;
-            emitState();
-            if (ev.data === 0) {
-              for (const cb of endedListeners) cb();
-            }
+          events: {
+            onReady: () => {
+              window.clearTimeout(timer);
+              ytReady = true;
+              const iframe = ytPlayer?.getIframe?.();
+              if (iframe) {
+                iframe.setAttribute("allow", "autoplay; encrypted-media");
+              }
+              ytPlayer?.unMute();
+              ytPlayer?.setVolume(Math.round(audio.volume * 100));
+              if (mode === "youtube") {
+                ytPlayer?.playVideo();
+              }
+              emitState();
+              resolve();
+            },
+            onStateChange: (ev) => {
+              if (mode !== "youtube") return;
+              // YT.PlayerState: 0 = ENDED, 1 = PLAYING, 2 = PAUSED
+              ytPlaying = ev.data === 1;
+              emitState();
+              if (ev.data === 0) {
+                for (const cb of endedListeners) cb();
+              }
+            },
+            onError: () => {
+              if (mode !== "youtube") return;
+              ytCandidateIdx += 1;
+              const nextId = ytCandidateIds[ytCandidateIdx];
+              if (nextId && ytPlayer && ytReady) {
+                ytPlayer.loadVideoById(nextId);
+                ytPlayer.playVideo();
+              }
+            },
           },
-        },
+        });
       });
-    } else if (ytPlayer && ytReady) {
-      ytPlayer.loadVideoById(videoId);
+      await ytReadyPromise;
+    } else if (ytReadyPromise) {
+      await ytReadyPromise;
+      if (ytPlayer && ytReady) {
+        ytPlayer.loadVideoById(firstId);
+        ytPlayer.unMute();
+        ytPlayer.setVolume(Math.round(audio.volume * 100));
+        ytPlayer.playVideo();
+      }
     }
   }
 

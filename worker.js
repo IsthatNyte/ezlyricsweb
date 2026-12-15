@@ -480,9 +480,9 @@ async function handleStreamResolve(url, env) {
     // Fallback to Deezer
   }
 
-  // 2. Resolve full-length YouTube videoId for opt-in Worker Bypass (no 30s Deezer/iTunes previews)
+  // 2. Resolve top 5 full-length YouTube videoIds for opt-in Worker Bypass (no 30s Deezer/iTunes previews)
   try {
-    const ytQuery = `${q} official audio`;
+    const ytQuery = `${q} audio`;
     const ytRes = await fetch(
       `https://www.youtube.com/results?search_query=${encodeURIComponent(ytQuery)}`,
       {
@@ -496,14 +496,17 @@ async function handleStreamResolve(url, env) {
     );
     if (ytRes.ok) {
       const html = await ytRes.text();
-      const m =
-        /"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"/.exec(html) ||
-        /"videoId":"([A-Za-z0-9_-]{11})"/.exec(html);
-      if (m && m[1]) {
+      const ids = [
+        ...new Set(
+          [...html.matchAll(/"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"/g)].map((m) => m[1])
+        ),
+      ].slice(0, 5);
+      if (ids.length > 0) {
         return jsonResponse(
           {
             ok: false,
-            youtubeId: m[1],
+            youtubeId: ids[0],
+            youtubeIds: ids,
             coverUrl,
             source: "youtube-bypass",
             error: "No direct Worker full-track stream; use Direct Fallback",

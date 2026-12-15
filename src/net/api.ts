@@ -38,6 +38,7 @@ export interface WorkerStreamResponse {
   readonly ok: boolean;
   readonly streamUrl?: string;
   readonly youtubeId?: string;
+  readonly youtubeIds?: readonly string[];
   readonly coverUrl?: string;
   readonly duration?: number;
   readonly source?: string;
@@ -171,11 +172,17 @@ export async function fetchWorkerStream(
 
   // Worker bypass (Direct Fallback): play full-length YouTube track when Worker has no direct MP3
   if (allowDirectFallback) {
-    if (workerPayload?.youtubeId) {
+    const ytList =
+      workerPayload?.youtubeIds && workerPayload.youtubeIds.length > 0
+        ? workerPayload.youtubeIds
+        : workerPayload?.youtubeId
+          ? [workerPayload.youtubeId]
+          : [];
+    if (ytList.length > 0) {
       return {
         ok: true,
-        streamUrl: `youtube:${workerPayload.youtubeId}`,
-        ...(workerPayload.coverUrl ? { coverUrl: workerPayload.coverUrl } : {}),
+        streamUrl: `youtube:${ytList.join(",")}`,
+        ...(workerPayload?.coverUrl ? { coverUrl: workerPayload.coverUrl } : {}),
         duration: 0,
         source: "youtube-direct",
       };
