@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0c12" />
+  <title>EZ Lyrics</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="./icons/logo.png" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <div class="ambient-bg" id="ambientBg" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-logo" src="./icons/logo.png" alt="EZ Lyrics" />
+        <span class="brand-title">EZ Lyrics</span>
+      </div>
+      <div class="topbar-actions" id="topbarActions">
+        <button class="icon-btn" id="btnPickFolder" type="button" title="Import Local Music Folder">Folder</button>
+        <button class="icon-btn" id="btnSearch" type="button" title="Search Library &amp; Tags">Search</button>
+        <button class="icon-btn" id="btnPlaylists" type="button" title="Library &amp; Playlists">Library</button>
+        <button class="icon-btn" id="btnStudio" type="button" title="Theme Studio">Studio</button>
+        <button class="icon-btn" id="btnFullscreen" type="button" title="Toggle Fullscreen">Full</button>
+      </div>
+    </header>
+
+    <main class="stage-grid" id="stageGrid">
+      <section class="player-column" aria-label="Now Playing">
+        <div class="cover-wrap" id="coverWrap">
+          <div class="cover-stage" id="coverStage">
+            <img id="coverImg" class="cover-img" src="./icons/logo.png" alt="Album Cover" />
+            <div class="cover-glare" id="coverGlare"></div>
+          </div>
+        </div>
+
+        <div class="track-meta">
+          <h1 class="track-title" id="trackTitle">EZ Lyrics</h1>
+          <p class="track-artist" id="trackArtist">Select a local music folder to start</p>
+        </div>
+
+        <div class="wave-wrap" id="waveWrap">
+          <canvas id="waveCanvas" class="wave-canvas"></canvas>
+          <div class="time-row">
+            <span id="timeCurrent">0:00</span>
+            <span id="timeDuration">0:00</span>
+          </div>
+        </div>
+
+        <div class="controls-row">
+          <button class="ctrl-btn" id="btnLoop" type="button" title="Loop">Loop</button>
+          <button class="ctrl-btn" id="btnShuffle" type="button" title="Shuffle">Shuf</button>
+          <button class="ctrl-btn" id="btnPrev" type="button" title="Previous">Prev</button>
+          <button class="ctrl-btn play-btn" id="btnPlay" type="button" title="Play / Pause">Play</button>
+          <button class="ctrl-btn" id="btnNext" type="button" title="Next">Next</button>
+        </div>
+      </section>
+
+      <section class="lyrics-column" aria-label="Synced Lyrics">
+        <div class="lyrics-scroller" id="lyricsScroller">
+          <div class="lyrics-empty" id="lyricsEmpty">
+            Add your local audio folder to play offline with synchronized lyrics.
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div class="toast" id="ezToast" role="status" aria-live="polite"></div>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
