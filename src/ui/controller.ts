@@ -169,7 +169,7 @@ export function initAppController(): void {
           ambientCover.classList.add("has-art");
         }
         const dom = extractDominantColorFromImage(coverImg);
-        if (dom) {
+        if (dom && settings.autoCoverColor) {
           activeAccentColor = dom;
           document.documentElement.style.setProperty("--ui-accent", dom);
           syncPopout();
@@ -188,20 +188,38 @@ export function initAppController(): void {
   }
 
   function applySettingsToDom(): void {
-    activeAccentColor = settings.accentColor;
+    if (!settings.autoCoverColor) {
+      activeAccentColor = settings.accentColor;
+    }
     document.documentElement.style.setProperty("--ui-font", settings.fontFamily);
     document.documentElement.style.setProperty("--ui-accent", activeAccentColor);
     if (settings.fontSizePx !== 26) {
       document.documentElement.style.setProperty("--lyric-size", `${settings.fontSizePx}px`);
     }
     lyricsRenderer.setBlurFocus(settings.blurFocus);
+    audio.setNormalization(settings.audioNorm);
+
+    if (coverWrap) {
+      coverWrap.classList.remove("var-cdcase", "var-vinyl3d", "var-disc", "var-circle", "var-minimal");
+      coverWrap.classList.add(`var-${settings.coverStyle}`);
+    }
+    if (lyricsColumn) {
+      lyricsColumn.classList.remove("var-centered", "var-cards", "var-neon", "var-minimal");
+      lyricsColumn.classList.add(`var-${settings.lyricsStyle}`);
+    }
+    if (controlsCarousel) {
+      controlsCarousel.classList.toggle("var-capsule", settings.controlsStyle === "capsule");
+    }
+
     btnLoop?.classList.toggle("active", settings.loop);
     btnShuffle?.classList.toggle("active", settings.shuffle);
   }
 
   const audio = createAudioEngine();
   audio.setVolume(settings.volume);
-  const lyricsRenderer = createLyricsRenderer(lyricsScroller);
+  const jumpLyricBtn = document.getElementById("jumpLyricBtn");
+  const lyricsRenderer = createLyricsRenderer(lyricsScroller, jumpLyricBtn);
+  jumpLyricBtn?.addEventListener("click", () => lyricsRenderer.jumpToCurrent());
   const visualizer = createWaveVisualizer(waveCanvas, (ratio) => {
     const dur = audio.getDuration();
     if (dur > 0) audio.seek(ratio * dur);
@@ -607,6 +625,48 @@ export function initAppController(): void {
       exportAllPlaylistsAsJson(savedPlaylists);
       showToast("Exported all playlists as JSON");
     },
+    onExportPreset: (): string => {
+      const code = JSON.stringify({
+        coverStyle: settings.coverStyle,
+        lyricsStyle: settings.lyricsStyle,
+        controlsStyle: settings.controlsStyle,
+        visualizerStyle: settings.visualizerStyle,
+        fontFamily: settings.fontFamily,
+        fontSizePx: settings.fontSizePx,
+        accentColor: settings.accentColor,
+        autoCoverColor: settings.autoCoverColor,
+        blurFocus: settings.blurFocus,
+      });
+      showToast("Preset copied to clipboard");
+      return code;
+    },
+    onImportPreset: (rawJson: string): boolean => {
+      try {
+        const parsed = JSON.parse(rawJson) as Partial<AppSettings>;
+        const next: AppSettings = {
+          ...settings,
+          ...(typeof parsed.coverStyle === "string" ? { coverStyle: parsed.coverStyle } : {}),
+          ...(typeof parsed.lyricsStyle === "string" ? { lyricsStyle: parsed.lyricsStyle } : {}),
+          ...(typeof parsed.controlsStyle === "string" ? { controlsStyle: parsed.controlsStyle } : {}),
+          ...(typeof parsed.visualizerStyle === "string" ? { visualizerStyle: parsed.visualizerStyle } : {}),
+          ...(typeof parsed.fontFamily === "string" ? { fontFamily: parsed.fontFamily } : {}),
+          ...(typeof parsed.fontSizePx === "number" ? { fontSizePx: parsed.fontSizePx } : {}),
+          ...(typeof parsed.accentColor === "string" ? { accentColor: parsed.accentColor } : {}),
+          ...(typeof parsed.autoCoverColor === "boolean" ? { autoCoverColor: parsed.autoCoverColor } : {}),
+          ...(typeof parsed.blurFocus === "boolean" ? { blurFocus: parsed.blurFocus } : {}),
+        };
+        settings = next;
+        for (const [k, v] of Object.entries(parsed)) {
+          saveSetting(k as keyof AppSettings, v as AppSettings[keyof AppSettings]);
+        }
+        applySettingsToDom();
+        showToast("Preset applied");
+        return true;
+      } catch {
+        showToast("Invalid preset JSON");
+        return false;
+      }
+    },
     onSettingChange: (key, value) => {
       settings = { ...settings, [key]: value };
       saveSetting(key, value);
@@ -843,7 +903,7 @@ export function initAppController(): void {
       if (timeCurrent) timeCurrent.textContent = formatTime(cur);
     }
 
-    visualizer.draw(bands, dur > 0 ? cur / dur : 0, activeAccentColor, playing);
+    visualizer.draw(bands, dur > 0 ? cur / dur : 0, activeAccentColor, playing, settings.visualizerStyle);
     coverPulse.update(bands, playing);
     lyricsRenderer.update(cur);
 

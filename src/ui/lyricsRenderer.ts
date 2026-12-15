@@ -24,6 +24,7 @@ export interface LyricsRenderer {
   setLyrics(lines: readonly LyricLine[], onSeek: (sec: number) => void): void;
   update(currentTime: number): void;
   setBlurFocus(enabled: boolean): void;
+  jumpToCurrent(): void;
 }
 
 function appendSyllables(
@@ -121,19 +122,38 @@ function appendSyllables(
   }
 }
 
-export function createLyricsRenderer(scroller: HTMLElement): LyricsRenderer {
+export function createLyricsRenderer(
+  scroller: HTMLElement,
+  jumpBtn?: HTMLElement | null
+): LyricsRenderer {
   let entries: LineEntry[] = [];
   let activeIndex = -1;
   let userScrolling = false;
   let scrollTimer: number | null = null;
 
-  scroller.addEventListener("scroll", () => {
+  function setJumpVisible(show: boolean): void {
+    if (jumpBtn) jumpBtn.classList.toggle("visible", show);
+  }
+
+  scroller.addEventListener("wheel", () => {
     userScrolling = true;
+    setJumpVisible(entries.length > 0 && activeIndex >= 0);
     if (scrollTimer !== null) window.clearTimeout(scrollTimer);
     scrollTimer = window.setTimeout(() => {
       userScrolling = false;
-    }, 2200);
-  });
+      setJumpVisible(false);
+    }, 3500);
+  }, { passive: true });
+
+  scroller.addEventListener("touchmove", () => {
+    userScrolling = true;
+    setJumpVisible(entries.length > 0 && activeIndex >= 0);
+    if (scrollTimer !== null) window.clearTimeout(scrollTimer);
+    scrollTimer = window.setTimeout(() => {
+      userScrolling = false;
+      setJumpVisible(false);
+    }, 3500);
+  }, { passive: true });
 
   function animateCharList(chars: readonly CharMeta[], nowSec: number): void {
     for (let i = 0; i < chars.length; i++) {
@@ -372,6 +392,15 @@ export function createLyricsRenderer(scroller: HTMLElement): LyricsRenderer {
 
     setBlurFocus(enabled: boolean): void {
       document.body.classList.toggle("spicy-blur-on", enabled);
+    },
+
+    jumpToCurrent(): void {
+      userScrolling = false;
+      setJumpVisible(false);
+      const target = entries[activeIndex];
+      if (target) {
+        target.el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
     },
   };
 }

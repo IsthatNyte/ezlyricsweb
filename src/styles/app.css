@@ -1326,3 +1326,238 @@ body.mode-mini .win-icon-btn {
   width: 26px;
   height: 24px;
 }
+
+/* ==========================================================================
+   All 6 Desktop EZ Lyrics Keyframe Animations & 10 Style Variations
+   ========================================================================== */
+@keyframes orbPulse {
+  0%, 100% { transform: scale(1) translate3d(0, 0, 0); opacity: 0.72; }
+  50% { transform: scale(1.06) translate3d(1%, -1%, 0); opacity: 0.92; }
+}
+
+@keyframes coverBounceReturn {
+  0% { transform: scale(0.96); }
+  55% { transform: scale(1.03); }
+  100% { transform: scale(1); }
+}
+
+@keyframes partSpawnAnim {
+  0% { opacity: 0; transform: scale(0.84) translateY(10px); filter: blur(6px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); filter: blur(0); }
+}
+
+@keyframes partImplodeAnim {
+  0% { opacity: 1; transform: scale(1); filter: blur(0); }
+  100% { opacity: 0; transform: scale(0.82); filter: blur(8px); }
+}
+
+@keyframes implodePopAnim {
+  0% { transform: scale(0.88); opacity: 0; }
+  65% { transform: scale(1.04); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes interludeWave {
+  0%, 100% { transform: translateY(0) scale(0.92); opacity: 0.45; }
+  50% { transform: translateY(-6px) scale(1.18); opacity: 1; }
+}
+
+@keyframes vinylSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.ambient-bg {
+  animation: orbPulse 12s ease-in-out infinite;
+}
+
+.win-icon-btn {
+  transition:
+    transform 0.38s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.2s ease,
+    color 0.18s ease;
+}
+
+.win-icon-btn:hover {
+  transform: scale(1.1);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+}
+
+.win-icon-btn:active {
+  transform: scale(0.92);
+}
+
+.text-blur-out {
+  opacity: 0 !important;
+  filter: blur(8px) !important;
+  transform: translateY(3px) scale(0.98);
+}
+
+/* Jump to Current Lyric Floating Pill */
+.jump-lyric-btn {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%) translateY(14px) scale(0.94);
+  z-index: 30;
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(16, 17, 24, 0.84);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48), 0 0 18px color-mix(in srgb, var(--ui-accent) 40%, transparent);
+  transition: opacity 0.24s ease, transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.jump-lyric-btn.visible {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.jump-lyric-btn:hover {
+  border-color: var(--ui-accent);
+  transform: translateX(-50%) translateY(-2px) scale(1.04);
+}
+
+/* Cover Variations: var-disc, var-circle, var-vinyl3d, var-minimal */
+.cover-wrap.var-minimal .cd-jewel-elements,
+.cover-wrap.var-circle .cd-jewel-elements,
+.cover-wrap.var-disc .cd-jewel-elements {
+  display: none;
+}
+
+.cover-wrap.var-minimal .cover-stage {
+  border-radius: 18px;
+}
+
+.cover-wrap.var-minimal .cover-img {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 18px;
+}
+
+.cover-wrap.var-circle .cover-stage {
+  border-radius: 50%;
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.55), 0 0 26px color-mix(in srgb, var(--ui-accent) 32%, transparent);
+}
+
+.cover-wrap.var-circle .cover-img {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+}
+
+.cover-wrap.var-disc .cover-stage {
+  border-radius: 50%;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65), inset 0 0 0 4px rgba(255, 255, 255, 0.16);
+}
+
+.cover-wrap.var-disc .cover-img {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  animation: vinylSpin 14s linear infinite;
+  animation-play-state: paused;
+}
+
+body.is-playing .cover-wrap.var-disc .cover-img {
+  animation-play-state: running;
+}
+
+.cover-wrap.var-disc .cover-stage::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 18%;
+  height: 18%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle, #0b0c12 52%, rgba(255, 255, 255, 0.45) 55%, rgba(20, 22, 30, 0.85) 100%);
+  z-index: 9;
+  pointer-events: none;
+}
+
+.cover-wrap.var-vinyl3d .cd-case-spine,
+.cover-wrap.var-vinyl3d .cd-case-gloss {
+  display: none;
+}
+
+.cover-wrap.var-vinyl3d .cd-case-disc {
+  right: -24%;
+  width: 88%;
+  height: 88%;
+  background: radial-gradient(circle, #181920 18%, #0a0a0e 20%, #16171d 35%, #0c0d12 52%, #1a1b24 72%, #090a0e 100%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.cover-wrap.var-vinyl3d .cover-img {
+  left: 0;
+  width: 82%;
+  height: 100%;
+  border-radius: 10px;
+  z-index: 6;
+}
+
+/* Lyrics Variations: var-cards, var-neon, var-minimal */
+.lyrics-column.var-cards .lyric-line {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  padding: 14px 20px;
+  backdrop-filter: blur(18px);
+}
+
+.lyrics-column.var-cards .lyric-line.active {
+  background: color-mix(in srgb, var(--ui-accent) 16%, rgba(255, 255, 255, 0.08));
+  border-color: color-mix(in srgb, var(--ui-accent) 60%, rgba(255, 255, 255, 0.2));
+}
+
+.lyrics-column.var-neon .lyric-line.active {
+  text-shadow:
+    0 0 12px color-mix(in srgb, var(--ui-accent) 95%, #ffffff),
+    0 0 28px color-mix(in srgb, var(--ui-accent) 75%, transparent),
+    0 0 46px color-mix(in srgb, var(--ui-accent) 45%, transparent);
+}
+
+.lyrics-column.var-minimal .lyric-line {
+  filter: none !important;
+  text-shadow: none;
+}
+
+/* Controls Capsule Variation: var-capsule */
+.controls-carousel.var-capsule {
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+}
+
+/* Studio preset row */
+.studio-preset-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.studio-preset-row .modal-input {
+  flex: 1;
+  min-width: 0;
+}

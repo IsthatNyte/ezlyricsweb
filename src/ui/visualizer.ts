@@ -1,5 +1,13 @@
+import type { VisualizerStyle } from "../store/settings";
+
 export interface WaveVisualizer {
-  draw(bands: Float32Array, progress: number, accentColor: string, isPlaying: boolean): void;
+  draw(
+    bands: Float32Array,
+    progress: number,
+    accentColor: string,
+    isPlaying: boolean,
+    style?: VisualizerStyle
+  ): void;
   resize(): void;
 }
 
@@ -35,7 +43,13 @@ export function createWaveVisualizer(
 
   return {
     resize,
-    draw(bands: Float32Array, progress: number, accentColor: string, isPlaying: boolean): void {
+    draw(
+      bands: Float32Array,
+      progress: number,
+      accentColor: string,
+      isPlaying: boolean,
+      style: VisualizerStyle = "wave"
+    ): void {
       if (!ctx) return;
       ctx.clearRect(0, 0, width, height);
 
@@ -46,6 +60,47 @@ export function createWaveVisualizer(
       const midY = height / 2;
       const clampedProg = Math.max(0, Math.min(1, progress));
       const bass = Math.max(bands[0] ?? 0.05, bands[1] ?? 0.05);
+
+      if (style === "dots") {
+        // Dotted rhythm timeline matching desktop EZ Lyrics dotted style
+        const count = 28;
+        const step = width / count;
+        const splitIdx = clampedProg * count;
+        for (let i = 0; i < count; i++) {
+          const band = bands[i % 8] ?? 0.08;
+          const played = i <= splitIdx;
+          const bounce = isPlaying ? Math.max(2.2, band * (height * 0.34)) : 2.2;
+          const x = step * i + step * 0.5;
+          const r = played ? Math.min(4.6, 2.5 + bounce * 0.16) : 2.2;
+          ctx.beginPath();
+          ctx.arc(x, midY, r, 0, Math.PI * 2);
+          ctx.fillStyle = played ? accentColor : "rgba(255, 255, 255, 0.22)";
+          ctx.globalAlpha = played ? 0.94 : 1;
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        return;
+      }
+
+      if (style === "bars") {
+        const count = 32;
+        const gap = 3;
+        const barW = Math.max(2, (width - gap * (count - 1)) / count);
+        const splitIdx = clampedProg * count;
+        for (let i = 0; i < count; i++) {
+          const band = bands[i % 8] ?? 0.08;
+          const barH = isPlaying ? Math.max(4, band * (height * 0.88)) : 4;
+          const x = i * (barW + gap);
+          const y = midY - barH / 2;
+          const played = i <= splitIdx;
+          ctx.fillStyle = played ? accentColor : "rgba(255, 255, 255, 0.22)";
+          ctx.beginPath();
+          ctx.roundRect(x, y, barW, barH, barW / 2);
+          ctx.fill();
+        }
+        return;
+      }
+
       const amp = isPlaying ? Math.max(2.5, bass * (height * 0.44)) : 1.5;
 
       // Fluid dual-layer sine wave matching original desktop player

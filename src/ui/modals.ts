@@ -1,7 +1,13 @@
 import type { ItunesSearchResult, R2TrackItem, SnapshotManifestEntry } from "../net/api";
 import type { LocalTrack } from "../store/library";
 import type { PlaylistTrackItem, SavedPlaylist } from "../store/playlists";
-import type { AppSettings } from "../store/settings";
+import type {
+  AppSettings,
+  ControlsStyle,
+  CoverStyle,
+  LyricsStyle,
+  VisualizerStyle,
+} from "../store/settings";
 
 export interface ModalCallbacks {
   readonly onPlayLocal: (track: LocalTrack, index: number) => void;
@@ -17,6 +23,8 @@ export interface ModalCallbacks {
   readonly onExportPlaylistJson: (playlist: SavedPlaylist) => void;
   readonly onExportPlaylistM3u: (playlist: SavedPlaylist) => void;
   readonly onExportAllPlaylists: () => void;
+  readonly onExportPreset: () => string;
+  readonly onImportPreset: (rawJson: string) => boolean;
   readonly onSettingChange: <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => void;
 }
 
@@ -99,6 +107,40 @@ export function createModalsManager(
     </div>
     <div class="studio-grid">
       <label class="studio-row">
+        <span>Cover Style</span>
+        <select id="stCoverStyle" class="modal-input">
+          <option value="cdcase">CD Jewel Case</option>
+          <option value="vinyl3d">3D Vinyl Sleeve</option>
+          <option value="disc">Spinning Disc</option>
+          <option value="circle">Floating Circle</option>
+          <option value="minimal">Minimal Square</option>
+        </select>
+      </label>
+      <label class="studio-row">
+        <span>Lyrics Style</span>
+        <select id="stLyricsStyle" class="modal-input">
+          <option value="centered">Centered Spicy</option>
+          <option value="cards">Glass Cards</option>
+          <option value="neon">Neon Glow</option>
+          <option value="minimal">Minimal Clean</option>
+        </select>
+      </label>
+      <label class="studio-row">
+        <span>Visualizer Style</span>
+        <select id="stVisStyle" class="modal-input">
+          <option value="wave">Fluid Sine Wave</option>
+          <option value="dots">Dotted Rhythm</option>
+          <option value="bars">Spectrum Bars</option>
+        </select>
+      </label>
+      <label class="studio-row">
+        <span>Controls Style</span>
+        <select id="stControlsStyle" class="modal-input">
+          <option value="default">Clean Floating</option>
+          <option value="capsule">Glass Capsule</option>
+        </select>
+      </label>
+      <label class="studio-row">
         <span>Font</span>
         <select id="stFont" class="modal-input">
           <option value='-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'>Modern Sans</option>
@@ -115,8 +157,16 @@ export function createModalsManager(
         <input id="stAccent" type="color" value="${initialSettings.accentColor}" />
       </label>
       <div class="studio-row">
+        <span>Auto Cover Accent Color</span>
+        <button id="stAutoColBtn" class="modal-action-btn" type="button">${initialSettings.autoCoverColor ? "ON" : "OFF"}</button>
+      </div>
+      <div class="studio-row">
         <span>Depth Blur Focus</span>
         <button id="stBlurBtn" class="modal-action-btn" type="button">${initialSettings.blurFocus ? "ON" : "OFF"}</button>
+      </div>
+      <div class="studio-row">
+        <span>Audio Normalization (AGC)</span>
+        <button id="stNormBtn" class="modal-action-btn" type="button">${initialSettings.audioNorm ? "ON" : "OFF"}</button>
       </div>
       <div class="studio-row">
         <span>Direct Fallback (Bypass Worker)</span>
@@ -125,6 +175,11 @@ export function createModalsManager(
       <div class="studio-row">
         <span>Offline Storage (OPFS)</span>
         <span id="stQuotaText" class="muted-label">Calculating...</span>
+      </div>
+      <div class="studio-preset-row">
+        <input id="stPresetInput" class="modal-input" type="text" placeholder="Theme & layout preset code..." />
+        <button id="stPresetCopyBtn" class="modal-action-btn" type="button">Copy</button>
+        <button id="stPresetLoadBtn" class="modal-action-btn" type="button">Load</button>
       </div>
     </div>
   `;
@@ -141,6 +196,8 @@ export function createModalsManager(
   let cachedPlaylists: readonly SavedPlaylist[] = [];
   let cachedSnapshots: readonly SnapshotManifestEntry[] = [];
   let blurState = initialSettings.blurFocus;
+  let autoColState = initialSettings.autoCoverColor;
+  let normState = initialSettings.audioNorm;
   let directState = initialSettings.directFallback;
 
   function closeAll(): void {
@@ -457,6 +514,34 @@ export function createModalsManager(
     if (e.key === "Enter") void runSearch();
   });
 
+  const stCoverStyle = studioModal.querySelector<HTMLSelectElement>("#stCoverStyle");
+  if (stCoverStyle) {
+    stCoverStyle.value = initialSettings.coverStyle;
+    stCoverStyle.addEventListener("change", () =>
+      callbacks.onSettingChange("coverStyle", stCoverStyle.value as CoverStyle)
+    );
+  }
+  const stLyricsStyle = studioModal.querySelector<HTMLSelectElement>("#stLyricsStyle");
+  if (stLyricsStyle) {
+    stLyricsStyle.value = initialSettings.lyricsStyle;
+    stLyricsStyle.addEventListener("change", () =>
+      callbacks.onSettingChange("lyricsStyle", stLyricsStyle.value as LyricsStyle)
+    );
+  }
+  const stVisStyle = studioModal.querySelector<HTMLSelectElement>("#stVisStyle");
+  if (stVisStyle) {
+    stVisStyle.value = initialSettings.visualizerStyle;
+    stVisStyle.addEventListener("change", () =>
+      callbacks.onSettingChange("visualizerStyle", stVisStyle.value as VisualizerStyle)
+    );
+  }
+  const stControlsStyle = studioModal.querySelector<HTMLSelectElement>("#stControlsStyle");
+  if (stControlsStyle) {
+    stControlsStyle.value = initialSettings.controlsStyle;
+    stControlsStyle.addEventListener("change", () =>
+      callbacks.onSettingChange("controlsStyle", stControlsStyle.value as ControlsStyle)
+    );
+  }
   const stFont = studioModal.querySelector<HTMLSelectElement>("#stFont");
   if (stFont) {
     stFont.value = initialSettings.fontFamily;
@@ -471,17 +556,43 @@ export function createModalsManager(
   });
   const stAccent = studioModal.querySelector<HTMLInputElement>("#stAccent");
   stAccent?.addEventListener("input", () => callbacks.onSettingChange("accentColor", stAccent.value));
+  const stAutoColBtn = studioModal.querySelector<HTMLButtonElement>("#stAutoColBtn");
+  stAutoColBtn?.addEventListener("click", () => {
+    autoColState = !autoColState;
+    stAutoColBtn.textContent = autoColState ? "ON" : "OFF";
+    callbacks.onSettingChange("autoCoverColor", autoColState);
+  });
   const stBlurBtn = studioModal.querySelector<HTMLButtonElement>("#stBlurBtn");
   stBlurBtn?.addEventListener("click", () => {
     blurState = !blurState;
     stBlurBtn.textContent = blurState ? "ON" : "OFF";
     callbacks.onSettingChange("blurFocus", blurState);
   });
+  const stNormBtn = studioModal.querySelector<HTMLButtonElement>("#stNormBtn");
+  stNormBtn?.addEventListener("click", () => {
+    normState = !normState;
+    stNormBtn.textContent = normState ? "ON" : "OFF";
+    callbacks.onSettingChange("audioNorm", normState);
+  });
   const stDirectBtn = studioModal.querySelector<HTMLButtonElement>("#stDirectBtn");
   stDirectBtn?.addEventListener("click", () => {
     directState = !directState;
     stDirectBtn.textContent = directState ? "ON" : "OFF";
     callbacks.onSettingChange("directFallback", directState);
+  });
+
+  const stPresetInput = studioModal.querySelector<HTMLInputElement>("#stPresetInput");
+  studioModal.querySelector("#stPresetCopyBtn")?.addEventListener("click", () => {
+    const code = callbacks.onExportPreset();
+    if (stPresetInput) stPresetInput.value = code;
+    void navigator.clipboard?.writeText(code).catch(() => {});
+  });
+  studioModal.querySelector("#stPresetLoadBtn")?.addEventListener("click", () => {
+    const raw = stPresetInput?.value.trim() ?? "";
+    if (!raw) return;
+    if (callbacks.onImportPreset(raw) && stPresetInput) {
+      stPresetInput.value = "";
+    }
   });
 
   return {
