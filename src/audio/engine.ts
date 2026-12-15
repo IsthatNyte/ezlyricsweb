@@ -266,6 +266,10 @@ export function createAudioEngine(): AudioEngine {
       if (ctx && ctx.state === "suspended") {
         void ctx.resume();
       }
+      if (ytPlayer && ytReady) {
+        ytPlayer.unMute();
+        ytPlayer.setVolume(Math.round(audio.volume * 100));
+      }
     } catch {
       // Ignore until next user gesture
     }
@@ -362,6 +366,8 @@ export function createAudioEngine(): AudioEngine {
     async play(): Promise<void> {
       if (mode === "youtube") {
         if (ytPlayer && ytReady) {
+          ytPlayer.unMute();
+          ytPlayer.setVolume(Math.round(audio.volume * 100));
           ytPlayer.playVideo();
           ytPlaying = true;
           emitState();
