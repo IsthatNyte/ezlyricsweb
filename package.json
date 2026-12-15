@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
+    "prebuild": "node scripts/snapshot-lyrics.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview"
   },
