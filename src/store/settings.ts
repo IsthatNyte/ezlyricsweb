@@ -47,8 +47,9 @@ export function loadSettings(): AppSettings {
   const accentColor = readStr("accentColor") ?? DEFAULTS.accentColor;
   const loop = readStr("loop") === "1";
   const shuffle = readStr("shuffle") === "1";
-  const volRaw = Number(readStr("volume"));
-  const volume = Number.isFinite(volRaw) && volRaw >= 0 && volRaw <= 1 ? volRaw : DEFAULTS.volume;
+  const volStr = readStr("volume");
+  const volRaw = volStr !== null && volStr.trim() !== "" ? Number(volStr) : Number.NaN;
+  const volume = Number.isFinite(volRaw) && volRaw > 0 && volRaw <= 1 ? volRaw : DEFAULTS.volume;
   const directRaw = readStr("directFallback");
   const directFallback = directRaw === null ? DEFAULTS.directFallback : directRaw === "1";
 
